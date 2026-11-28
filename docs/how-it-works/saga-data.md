@@ -51,3 +51,13 @@ Running sagas hold data written by the previous version of the code. The default
 - **Anything else** (a field renamed, its meaning changed): declare a new saga type, and keep the old one until its last saga has finished.
 
 Data that cannot be read stops a saga before any call. It is postponed and retried, so that a version that can read it picks it up.
+
+### Changing its steps
+
+A running saga stores the **index** of its current step, and finds the outputs of the steps before it by **name**. So:
+
+- **Appending steps at the end** is safe: running sagas go on to them.
+- **Inserting, removing, renaming or reordering steps** before the current one would make a saga run a step it did already, or another in its place, and undo steps it never did. The engine checks each step a saga did against the definition's step at that index, before any call, and stops the saga instead: postponed, then stuck (`RESUME_FAILING`) with `Saga … did step 1 as 'print-label', but saga type SHIPMENT has 'weigh' there: its steps changed under the saga`. Deploy back the version it ran with, then retry it.
+- **Changing the current step itself** (replacing or renaming the step a saga is on, which it has not done yet) is not detected: the new step runs. Its idempotency key changes with its name, so an outcome still unknown is replayed as a new request.
+
+For anything but appending, declare a new saga type, as for data, and keep the old one until its last saga has finished.

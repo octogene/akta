@@ -44,7 +44,7 @@ The engine never replays a call blindly, but a duplicate can still happen when:
 
     - Steps run one after the other: no parallel branches.
     - One signal per name and saga; signals are routed by saga id only.
-    - Renaming or reordering steps affects running sagas, which store their current step's index and name.
+    - Only steps appended at the end are safe for running sagas: a saga stores the index of its current step. A step inserted, removed or renamed before it stops the saga (`RESUME_FAILING`) instead of running a step again or in another's place; a change to the current step itself is not detected. Any other change takes a new saga type ([Changing a type](saga-data.md#changing-a-type)).
     - Removing a saga type leaves its unfinished sagas untouched, with their business keys blocked.
     - `onCompleted` and `onFailed` run in the engine's transaction: quick, no external calls.
 
