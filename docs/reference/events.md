@@ -66,4 +66,4 @@ WHERE s.business_key = :key
 ORDER BY l.at, l.id;
 ```
 
-No entry ever contains an input, an output or a signal value: only identifiers given by `logAs`, and error messages.
+No entry ever contains an input, an output or a signal value: only identifiers given by `logAs`, and error messages. An error reading stored data names the field, and at most the one value that could not be read ([Saga data](../how-it-works/saga-data.md#personal-data)).
