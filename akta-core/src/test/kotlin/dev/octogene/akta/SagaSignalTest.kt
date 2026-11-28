@@ -118,6 +118,36 @@ class SagaSignalTest {
     }
 
     @Test
+    fun `a signal sent again and again is logged once until something else happens, and listeners hear each`() {
+        val heard = mutableListOf<String?>()
+        val definition = reservation()
+        val engine = SagaEngine(
+            InMemorySagaTransactions(repository), repository, listOf(definition), KotlinxJsonSagaSerializer(), clock = clock,
+            listeners = listOf(SagaListener { if (it.entry.event == SagaEvents.SIGNAL_RECEIVED) heard += it.entry.detail }),
+        )
+        val id = engine.create(definition, "R-1")
+        engine.run(id)
+
+        assertEquals(SignalResult.Delivered(id), engine.pay(id, paymentId = "P-1"))
+        repeat(5) { assertEquals(SignalResult.Ignored(id), engine.pay(id, paymentId = "P-1")) }   // a producer in a loop
+        engine.pay(id, paymentId = "P-2")                                       // another value: logged
+        engine.pay(id, paymentId = "P-2")
+        engine.pay(id, paymentId = "P-1")                                       // not the latest entry any more: logged
+        assertEquals(
+            listOf(
+                "delivered ref=P-1", "ignored: already received ref=P-1", "ignored: already received ref=P-2",
+                "ignored: already received ref=P-1",
+            ),
+            details(SagaEvents.SIGNAL_RECEIVED),
+        )
+        assertEquals(1 + 5 + 3, heard.size)                                     // every delivery, for metrics
+
+        engine.run(id)                                                          // completes
+        repeat(3) { engine.pay(id) }
+        assertEquals(1, details(SagaEvents.SIGNAL_RECEIVED).count { it == "ignored: too late ref=P-1" })
+    }
+
+    @Test
     fun `a rejected signal compensates what was done`() {
         val definition = reservation()
         val engine = engine(definition)

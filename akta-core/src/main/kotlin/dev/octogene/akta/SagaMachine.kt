@@ -106,7 +106,7 @@ internal class SagaMachine(private val config: SagaConfig, private val definitio
         definitions(type) ?: throw IllegalArgumentException("Unknown saga type: $type")
 
     /** The step [saga] is on. Throws for a type this engine does not know, or a step its definition no longer has. */
-    private fun stepOf(saga: SagaPhase): SagaStep<*, *> = definition(saga.type).steps[saga.stepIndex]
+    private fun stepOf(saga: SagaPhase): SagaStep<*, *> = definition(saga.type).existingStep(saga.stepIndex)
 
     /** A type this engine does not know is taken to have both hooks: it then waits in FINISHING for an engine that does. */
     private fun hooks(type: String): Hooks = definitions(type)?.hooks ?: Hooks(completed = true, failed = true)

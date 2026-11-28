@@ -57,11 +57,11 @@ internal class SagaReads(
         return machine.actions(phase, now)
     }
 
-    /** Throws for a type this engine does not know, as [SagaEngine.steps] says. */
+    /** Throws for a type this engine does not know, or a step it no longer has, as [SagaEngine.steps] says. */
     suspend fun steps(id: Uuid): List<SagaStepProgress>? {
         val (saga, read) = store.tx {
             val saga = repository.find(id) ?: return@tx null
-            definition(saga.type)
+            definition(saga.type).existingStep(saga.stepIndex)
             saga to readSteps(saga)
         } ?: return null
         return progressOf(saga, definition(saga.type), read)
@@ -78,15 +78,13 @@ internal class SagaReads(
         } ?: return null
         val (saga, stepsRead, history) = read
         val def = definitions[saga.type]
-        val steps = if (def == null || stepsRead == null) {
-            null
+        val steps = if (def == null || stepsRead == null || saga.stepIndex >= def.steps.size) {
+            null                                                        // unknown type, or a step it no longer has
         } else {
             try {
                 progressOf(saga, def, stepsRead)
             } catch (_: IllegalStateException) {
                 null                                                    // a row the engine must never have written
-            } catch (_: IndexOutOfBoundsException) {
-                null                                                    // a step its definition no longer has
             }
         }
         val actions = actions(saga, store.now())

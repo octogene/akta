@@ -37,7 +37,7 @@ flowchart TD
 
 **`Delivered` means the saga is ready to go on, not that it has.** `onSignal` decides when the saga next runs: call `engine.run` after `Delivered` to go on at once, as the [Kafka listener example](../use-cases/reservation-payment.md#the-kafka-listener) does; otherwise the recovery job does, within its period. Each stored signal is consumed in a claim of its own, so that `onSignal` never rolls back an outcome recorded before it, or another signal.
 
-**Only the first signal of a name counts.** It is stored in `saga_signal`, whose primary key is the saga and the signal name, so a redelivered event changes nothing. That is what makes a Kafka listener simple: deliver, then commit the offset.
+**Only the first signal of a name counts.** It is stored in `saga_signal`, whose primary key is the saga and the signal name, so a redelivered event changes nothing. That is what makes a Kafka listener simple: deliver, then commit the offset. An ignored signal is logged (`SIGNAL_RECEIVED ignored: …`), but once: the same one again, with nothing else logged in between, is reported to listeners without another history entry, so a producer stuck in a loop does not grow the saga's history.
 
 **A signal can arrive before its step waits.** The provider's event may be faster than the HTTP request that started the saga. It is stored, and used the moment the step would start waiting: the saga goes straight on.
 

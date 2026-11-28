@@ -348,7 +348,7 @@ public data class ManualOutput(
 /** A saga and what its detail page shows, read by [SagaEngine.detail] in one transaction. */
 public data class SagaDetail(
     val saga: SagaRecord,
-    /** Its steps, as [SagaEngine.steps] gives them; null for a type this engine does not know. */
+    /** Its steps, as [SagaEngine.steps] gives them; null where steps() throws, or for a row it cannot read. */
     val steps: List<SagaStepProgress>?,
     val actions: List<ManualActionCheck>,
     /** The latest entries of its log, oldest first. */

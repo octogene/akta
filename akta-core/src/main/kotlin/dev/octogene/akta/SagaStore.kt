@@ -129,8 +129,25 @@ internal class SagaStore(
         trace: String?,
         actor: String? = null,
     ) {
-        val entry = SagaLogEntry(sagaId, now, stepIndex, stepName, event, detail?.storable(), actor, trace)
-        repository.log(entry)
+        log(SagaLogEntry(sagaId, now, stepIndex, stepName, event, detail?.storable(), actor, trace), written = true)
+    }
+
+    /**
+     * As [log], but an entry that only repeats the saga's latest one (the same event, step and detail, as a producer
+     * that sends a signal again and again makes) is not written again: listeners still get it. The log grows by one
+     * entry per change, not per delivery.
+     */
+    fun logUnlessRepeated(sagaId: Uuid, stepIndex: Int, stepName: String?, event: String, detail: String?, now: Instant, trace: String?) {
+        val entry = SagaLogEntry(sagaId, now, stepIndex, stepName, event, detail?.storable(), null, trace)
+        val latest = repository.recentHistory(sagaId, 1).lastOrNull()
+        val repeated = latest != null && latest.event == entry.event && latest.stepIndex == entry.stepIndex &&
+            latest.detail == entry.detail && latest.actor == null
+        log(entry, written = !repeated)
+    }
+
+    private fun log(entry: SagaLogEntry, written: Boolean) {
+        val sagaId = entry.sagaId
+        if (written) repository.log(entry)
         // Reported after commit, with the saga as this transaction last read or wrote it. None from create(),
         // which runs in the caller's transaction.
         val pending = current.get() ?: return
