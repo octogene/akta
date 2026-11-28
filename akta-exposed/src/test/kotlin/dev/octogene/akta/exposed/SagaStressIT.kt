@@ -767,16 +767,34 @@ class SagaStressIT {
         pg.query("SELECT DISTINCT event FROM saga_log") { it.getString(1) }
             .filterNot { it in known || outcome.matches(it) }
             .forEach { problems += "unknown event in saga_log: $it" }
-        // The listeners were told only what was committed: each event is a row of saga_log, at most once.
+        // The listeners were told only what was committed: each event is a row of saga_log, at most once. Except an
+        // ignored signal that repeats the saga's latest entry: reported, but not written again (see SagaListener).
+        // It must repeat an entry that was written: the same saga, step and detail, no later than it.
+        val micros = { at: java.time.Instant -> at.epochSecond * 1_000_000 + at.nano / 1_000 }
         val logRows = pg.query("SELECT saga_id, at, step_index, event FROM saga_log") {
-            val at = it.getObject(2, java.time.OffsetDateTime::class.java).toInstant()
-            "${it.getString(1)}|${at.epochSecond * 1_000_000 + at.nano / 1_000}|${it.getInt(3)}|${it.getString(4)}"
+            "${it.getString(1)}|${micros(it.getObject(2, java.time.OffsetDateTime::class.java).toInstant())}|${it.getInt(3)}|${it.getString(4)}"
         }.groupingBy { it }.eachCount()
-        reported.map { e ->
+        val signalRows = pg.query("SELECT saga_id, step_index, detail, at FROM saga_log WHERE event = '${SagaEvents.SIGNAL_RECEIVED}'") {
+            "${it.getString(1)}|${it.getInt(2)}|${it.getString(3)}" to micros(it.getObject(4, java.time.OffsetDateTime::class.java).toInstant())
+        }.groupBy({ it.first }, { it.second })
+        fun repeatsWritten(e: SagaEvent, at: Long) =
+            e.entry.event == SagaEvents.SIGNAL_RECEIVED && e.entry.detail.orEmpty().startsWith("ignored:") &&
+                signalRows["${e.entry.sagaId}|${e.entry.stepIndex}|${e.entry.detail}"].orEmpty().any { it <= at }
+        var repeats = 0
+        reported.groupBy { e ->
             "${e.entry.sagaId}|${e.entry.at.epochSeconds * 1_000_000 + e.entry.at.nanosecondsOfSecond / 1_000}|${e.entry.stepIndex}|${e.entry.event}"
-        }.groupingBy { it }.eachCount().forEach { (key, n) ->
-            if (n > (logRows[key] ?: 0)) problems += "reported $n times, but ${logRows[key] ?: 0} rows in saga_log: $key"
+        }.forEach { (key, events) ->
+            val rows = logRows[key] ?: 0
+            val at = key.split("|")[1].toLong()
+            val unwritten = events.size - rows
+            if (unwritten <= 0) return@forEach
+            if (rows == 0 && events.all { repeatsWritten(it, at) }) {
+                repeats += unwritten
+            } else {
+                problems += "reported ${events.size} times, but $rows rows in saga_log: $key"
+            }
         }
+        println("Ignored signals reported as repeats, not written again: $repeats")
         if (reported.any { "PII-" in it.entry.detail.orEmpty() }) problems += "a reported event contains a value (PII-)"
         if (reported.any { it.entry.event == SagaEvents.CREATED }) problems += "a creation was reported"
 
