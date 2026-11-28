@@ -139,6 +139,25 @@ class SagaConsoleTest {
     }
 
     @Test
+    fun `a saga on a step its definition no longer has is shown, offering only what can still be done`() = console {
+        val id = stuck("item-rollback")
+        // As a version with more steps left it, before a rollback: on its third step, which this one does not have.
+        repository.save(repository.find(id)!!.copy(stepIndex = 2), Clock.System.now())
+
+        val text = page("/saga/$id")
+        assertTrue("Its steps cannot be shown" in text && "its step 2" in text, text)
+        assertTrue("Saga type STOCK has no step 2 (it has 2)" in text, text)             // why retry is refused
+        for (refused in listOf("retry", "mark-done", "abort-applied")) {
+            assertFalse("""hx-post="/admin/console/saga/$id/$refused"""" in text, refused)
+        }
+        // Giving up still works: the steps it has are undone by their compensations.
+        assertTrue("""hx-post="/admin/console/saga/$id/abort"""" in text, text)
+        val aborted = act("/saga/$id/abort").bodyAsText()
+        assertTrue("Abort: done, by alice." in aborted, aborted)
+        assertEquals(SagaState.FAILED, engine.find(id)!!.state)
+    }
+
+    @Test
     fun `on a signal step, mark done says onSignal decides, and that a refusal undoes the steps before`() = console {
         val id = runBlocking {
             val id = InMemorySagaTransactions(repository).inTransaction { engine.create(approval, "approval-1") }
