@@ -3,7 +3,10 @@ package dev.octogene.akta
 import dev.octogene.akta.memory.InMemorySagaRepository
 import dev.octogene.akta.memory.InMemorySagaTransactions
 import kotlinx.coroutines.runBlocking
+import kotlinx.serialization.ExperimentalSerializationApi
 import kotlinx.serialization.Serializable
+import kotlinx.serialization.SerializationException
+import kotlinx.serialization.json.Json
 import org.junit.jupiter.api.Test
 import kotlin.reflect.typeOf
 import kotlin.test.assertEquals
@@ -300,6 +303,76 @@ class SagaDslTest {
         assertEquals(0, calls)
         assertEquals(StepStatus.READY, repository.find(id)!!.stepStatus)
         assertEquals(1, repository.log.count { it.event == SagaEvents.RESUME_FAILED })
+    }
+
+    @Serializable
+    data class Order(val email: String, val note: String, val quantity: Int)
+
+    /**
+     * A saga of "another version", whose input [input] cannot be read as an [Order], resumed until it stops
+     * (RESUME_FAILING), with [json]. Returns the saga, and every error the engine gave on the way.
+     */
+    @OptIn(ExperimentalUuidApi::class)
+    private fun unreadableOrder(input: String, json: Json): Pair<SagaRecord, List<Throwable>> {
+        val definition = saga<Order>("ORDER") { step("x") { execute { } } }
+        val config = SagaConfig(maxAttempts = 2)
+        val engine = SagaEngine(
+            InMemorySagaTransactions(repository), repository, listOf(definition), KotlinxJsonSagaSerializer(json), config, clock,
+        )
+        val id = Uuid.generateV7()
+        repository.insert(
+            SagaRecord(
+                id = id, type = "ORDER", key = "order-1", state = SagaState.RUNNING, stepIndex = 0,
+                stepStatus = StepStatus.READY, attempts = 0, nextAttemptAt = now, lockedUntil = null, lastError = null,
+                traceparent = null, createdAt = now, input = input,
+            ),
+            now,
+        )
+        val errors = (1..config.maxAttempts).map {
+            runBlocking { engine.resumeDue() }.failures.getValue(id).also { now += 1.hours }
+        }
+        val saga = repository.find(id)!!
+        assertEquals(StuckReason.RESUME_FAILING, saga.stuckReason)
+        return saga to errors
+    }
+
+    /** Everything about [errors] and [saga] that operators and logs see: messages, causes, traces, history. */
+    private fun seen(saga: SagaRecord, errors: List<Throwable>): List<String> =
+        listOfNotNull(saga.lastError) +
+            repository.log.filter { it.sagaId == saga.id }.mapNotNull { it.detail } +
+            errors.flatMap { e -> generateSequence(e) { it.cause }.map { it.toString() } + e.stackTraceToString() }
+
+    private val personal = """{"email":"jane.doe@example.com","note":"call after 6pm, door code 4512","quantity":"""
+
+    @Test
+    fun `an error reading data says what and where, never the data, at most the value it could not read`() {
+        val (saga, errors) = unreadableOrder(personal + """99999999999}""", KotlinxJsonSagaSerializer.DefaultJson)
+
+        val lastError = saga.lastError!!
+        assertTrue("the input of saga ${saga.id}" in lastError, lastError)
+        assertTrue("\$.quantity" in lastError, lastError)                     // where
+        assertTrue("99999999999" in lastError, lastError)                      // the one value it could not read
+        for (text in seen(saga, errors)) {
+            assertTrue("jane.doe" !in text && "door code" !in text, text)        // never the rest of the input
+            assertTrue("JSON input" !in text, text)
+        }
+    }
+
+    @Test
+    @OptIn(ExperimentalSerializationApi::class)
+    fun `the input stays out of the errors with a Json of the application's in debug mode`() {
+        val debug = Json { exceptionsWithDebugInfo = true }
+        // As kotlinx itself reports it: the excerpt of the input is in the message.
+        val raw = assertFailsWith<SerializationException> { debug.decodeFromString<Order>(personal + "99999999999}") }
+        assertTrue("jane.doe" in raw.message.orEmpty(), raw.message)
+
+        val (saga, errors) = unreadableOrder(personal + """99999999999}""", debug)
+
+        assertTrue("\$.quantity" in saga.lastError!!, saga.lastError)
+        for (text in seen(saga, errors)) {
+            assertTrue("jane.doe" !in text && "door code" !in text, text)
+            assertTrue("JSON input" !in text, text)
+        }
     }
 
     @Test
