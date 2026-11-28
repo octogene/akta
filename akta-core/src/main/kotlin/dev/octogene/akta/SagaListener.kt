@@ -11,13 +11,16 @@ package dev.octogene.akta
  * - A listener that throws is ignored: the saga is not affected. Keep it quick and non-blocking.
  * - [SagaEngine.create] runs in the caller's transaction, whose commit the engine cannot see: creations
  *   are not reported. Count them in the application.
+ * - An ignored signal that repeats the saga's latest entry is reported, but not written to `saga_log` again: a
+ *   producer that sends it in a loop is counted, without the history growing at each delivery.
  */
 public fun interface SagaListener {
     public fun onEvent(event: SagaEvent)
 }
 
 /**
- * One entry of `saga_log`, with the saga as it stood when the entry was written. It carries what the log
+ * One entry of `saga_log` (or of a repeat not written again, see [SagaListener]), with the saga as it stood when the
+ * entry was written. It carries what the log
  * carries (ids, event names, the refs from `logAs`, error messages), never an input, output or signal value.
  */
 public data class SagaEvent(

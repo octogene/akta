@@ -14,10 +14,19 @@ internal typealias AnySignalStep = SignalStep<Any?, Any?>
 
 /** The engine handles every step through its erased type: each one only ever sees its own values. */
 @Suppress("UNCHECKED_CAST")
-internal fun AnyDefinition.stepAt(index: Int): AnyStep = steps[index] as AnyStep
+internal fun AnyDefinition.stepAt(index: Int): AnyStep = existingStep(index) as AnyStep
 
 @Suppress("UNCHECKED_CAST")
-internal fun AnyDefinition.signalStepAt(index: Int): AnySignalStep = steps[index] as AnySignalStep
+internal fun AnyDefinition.signalStepAt(index: Int): AnySignalStep = existingStep(index) as AnySignalStep
+
+/**
+ * The step at [index], or [IllegalArgumentException] for one this definition no longer has: a saga written by a
+ * version with more steps, which an action refuses (409) rather than failing on.
+ */
+internal fun SagaDefinition<*>.existingStep(index: Int): SagaStep<*, *> =
+    steps.getOrNull(index) ?: throw IllegalArgumentException(
+        "Saga type $type has no step $index (it has ${steps.size}): the saga was written by a version with more steps",
+    )
 
 /** [text], stored as [type], decoded; [what] names it in the [SagaDataException] thrown when it cannot be read. */
 internal fun SagaSerializer.decodeSaved(text: String, type: KType, what: () -> String): Any? =

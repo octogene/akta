@@ -64,8 +64,9 @@ private val json = Json {
  * - `GET /by-key?key=&limit=` — the sagas of a business key, newest first: the unfinished one if any, then
  *   the finished ones still kept. The key is a query parameter, so that one holding a `/` needs no care.
  * - `GET /trace/{traceId}?limit=` — what the request with this trace id did to sagas.
- * - `GET /{id}` — one saga (without its input).
- * - `GET /{id}/history` — everything that happened to it, oldest first.
+ * - `GET /{id}` — one saga (without its input), with its steps: none for a type this engine does not know, or a
+ *   row it cannot read.
+ * - `GET /{id}/history?limit=` — the latest entries of what happened to it, 200 by default, oldest first.
  */
 @OptIn(ExperimentalUuidApi::class)
 public fun Route.sagaAdminRead(engine: SagaEngine) {
@@ -91,14 +92,17 @@ public fun Route.sagaAdminRead(engine: SagaEngine) {
     get("{id}") {
         call.answer {
             val id = call.sagaId()
-            (engine.find(id) ?: throw NoSuchElementException("Saga $id not found")).toView(engine, engine.stepsOf(id))
+            val detail = engine.detail(id, historyLimit = 1) ?: throw NoSuchElementException("Saga $id not found")
+            detail.saga.toView(engine, detail.steps)
         }
     }
     get("{id}/history") {
         call.answer {
             val id = call.sagaId()
+            val limit = call.limit(default = 200)
             if (engine.find(id) == null) throw NoSuchElementException("Saga $id not found")
-            engine.history(id).map { it.toView() }
+            // The latest entries only: a saga retried for long, or sent a signal again and again, has thousands.
+            engine.history(id, limit).map { it.toView() }
         }
     }
 }
@@ -203,14 +207,12 @@ private fun ApplicationCall.sentAsJson(): Boolean {
     }
 }
 
-/** The saga's steps, or null for a saga gone meanwhile, or of a type this engine does not know. */
+/**
+ * The saga's steps, or null for a saga gone meanwhile, of a type this engine does not know, or a row it cannot read
+ * (a step its definition no longer has...): [SagaEngine.detail] reads them without throwing, unlike steps().
+ */
 @OptIn(ExperimentalUuidApi::class)
-private suspend fun SagaEngine.stepsOf(id: Uuid): List<SagaStepProgress>? =
-    try {
-        steps(id)
-    } catch (_: IllegalArgumentException) {
-        null
-    }
+private suspend fun SagaEngine.stepsOf(id: Uuid): List<SagaStepProgress>? = detail(id, historyLimit = 1)?.steps
 
 @OptIn(ExperimentalUuidApi::class)
 private fun ApplicationCall.sagaId(): Uuid {

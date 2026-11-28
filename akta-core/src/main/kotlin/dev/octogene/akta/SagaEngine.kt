@@ -328,14 +328,15 @@ public class SagaEngine(
      * from an operator ([SagaStepProgress.output]). Null if there is no such saga. One read of the saga and its
      * results: for a saga's detail, not for a list.
      *
-     * @throws IllegalArgumentException if the saga's type is not one this engine knows.
+     * @throws IllegalArgumentException if the saga's type is not one this engine knows, or its definition no longer
+     *   has the step the saga is on.
      */
     public suspend fun steps(id: Uuid): List<SagaStepProgress>? = reads.steps(id)
 
     /**
      * The saga [id] and what its detail page shows, in one transaction: its [steps], its [actions], and the latest
-     * [historyLimit] entries of its history. Null if there is no such saga. For a type this engine does not know, or a
-     * row it cannot read, its steps are null rather than thrown.
+     * [historyLimit] entries of its history. Null if there is no such saga. For a type this engine does not know, a step
+     * its definition no longer has, or a row it cannot read, its steps are null rather than thrown.
      */
     public suspend fun detail(id: Uuid, historyLimit: Int = 200): SagaDetail? = reads.detail(id, historyLimit)
 

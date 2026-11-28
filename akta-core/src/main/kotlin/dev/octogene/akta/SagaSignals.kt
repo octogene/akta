@@ -36,19 +36,19 @@ internal class SagaSignals(
         val size = encoded.utf8Size()
         require(size <= config.maxDataBytes) { "Signal '$name' is $size bytes, over maxDataBytes (${config.maxDataBytes})" }
 
-        fun received(what: String) {
-            val detail = listOfNotNull(what, describe(step, value)?.let { "ref=$it" }).joinToString(" ")
-            store.log(saga.id, index, step.name, SagaEvents.SIGNAL_RECEIVED, detail, now, trace)
-        }
-        when (machine.arrival(saga, index)) {
-            Arrival.TOO_LATE -> { received("ignored: too late"); return SignalResult.Ignored(saga.id) }
-            Arrival.CANCELLED -> { received("ignored: cancelled"); return SignalResult.Ignored(saga.id) }
-            Arrival.STORE -> Unit
-        }
-        if (!repository.saveSignal(saga.id, name, encoded, now)) {
-            received("ignored: already received")
+        fun detail(what: String) = listOfNotNull(what, describe(step, value)?.let { "ref=$it" }).joinToString(" ")
+        fun received(what: String) = store.log(saga.id, index, step.name, SagaEvents.SIGNAL_RECEIVED, detail(what), now, trace)
+        // A signal ignored changes nothing: sent again and again, it is logged once, until something else happens.
+        fun ignored(what: String): SignalResult {
+            store.logUnlessRepeated(saga.id, index, step.name, SagaEvents.SIGNAL_RECEIVED, detail(what), now, trace)
             return SignalResult.Ignored(saga.id)
         }
+        when (machine.arrival(saga, index)) {
+            Arrival.TOO_LATE -> return ignored("ignored: too late")
+            Arrival.CANCELLED -> return ignored("ignored: cancelled")
+            Arrival.STORE -> Unit
+        }
+        if (!repository.saveSignal(saga.id, name, encoded, now)) return ignored("ignored: already received")
         return when (machine.useOfStored(saga, index)) {
             Use.WAKE -> {
                 store.save(machine.woken(saga, now), now)

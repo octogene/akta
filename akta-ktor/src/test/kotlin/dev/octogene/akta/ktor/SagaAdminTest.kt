@@ -5,6 +5,7 @@ import dev.octogene.akta.SagaConfig
 import dev.octogene.akta.SagaDefinition
 import dev.octogene.akta.SagaEngine
 import dev.octogene.akta.SagaEvents
+import dev.octogene.akta.SagaLogEntry
 import dev.octogene.akta.StepNotSent
 import dev.octogene.akta.StepRejected
 import dev.octogene.akta.memory.InMemorySagaRepository
@@ -187,6 +188,41 @@ class SagaAdminTest {
         assertEquals(ids.map { it.toString() }, seen)
         assertEquals(400, client.get("/admin/sagas/stuck?limit=0").status.value)
         assertEquals(400, client.get("/admin/sagas/stuck?after=nonsense").status.value)
+    }
+
+    @Test
+    fun `a saga whose steps cannot be read is shown without them, instead of failing`() = api {
+        val id = stuckStock("item-removed-step")
+        // Its step, as a newer version left it, at an index this definition no longer has.
+        repository.save(repository.find(id)!!.copy(stepIndex = 3), Clock.System.now())
+
+        val saga = client.get("/admin/sagas/$id").read<SagaView>()
+        assertEquals(null, saga.steps)
+        assertEquals(id.toString(), saga.id)
+        // Every action refused, saying why, instead of failing the saga's page and every list it is in.
+        val retry = saga.actions.single { it.action == "RETRY" }
+        assertEquals(false, retry.allowed)
+        assertTrue("has no step 3" in retry.refusal.orEmpty(), retry.refusal)
+        assertEquals(listOf(id.toString()), client.get("/admin/sagas/stuck").read<StuckPage>().sagas.map { it.id })
+        val refused = post("/$id/retry").read<ErrorView>(HttpStatusCode.Conflict)
+        assertTrue("has no step 3" in refused.error, refused.error)
+    }
+
+    @Test
+    fun `the history comes as its latest entries, 200 by default`() = api {
+        val id = stuckStock("item-long-history")
+        val start = Clock.System.now()
+        repeat(300) { n ->
+            repository.log(SagaLogEntry(id, start + (n + 1).milliseconds, 0, "hold", "TEST", "entry $n", null, null))
+        }
+
+        val latest = client.get("/admin/sagas/$id/history").read<List<LogEntryView>>()
+        assertEquals(200, latest.size)
+        assertEquals((100 until 300).map { "entry $it" }, latest.map { it.detail })     // the latest, oldest first
+
+        assertEquals(listOf("entry 298", "entry 299"), client.get("/admin/sagas/$id/history?limit=2").read<List<LogEntryView>>().map { it.detail })
+        assertEquals(400, client.get("/admin/sagas/$id/history?limit=0").status.value)
+        assertEquals(400, client.get("/admin/sagas/$id/history?limit=${SAGA_ADMIN_MAX_LIMIT + 1}").status.value)
     }
 
     @Test
