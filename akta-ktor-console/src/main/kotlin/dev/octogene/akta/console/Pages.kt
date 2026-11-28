@@ -71,7 +71,7 @@ internal const val HTMX = "htmx-2.0.11.min.js"
 /** A message above the saga, after an action: what happened, or why the engine refused it. */
 internal class Flash(val ok: Boolean, val text: String)
 
-/** Everything the saga's page shows. [steps] is null for a type this engine does not know. */
+/** Everything the saga's page shows. [steps] is null for a type this engine does not know, or a step it no longer has. */
 internal class SagaPanel(
     val saga: SagaRecord,
     val steps: List<SagaStepProgress>?,
@@ -254,7 +254,10 @@ private fun FlowContent.steps(steps: List<SagaStepProgress>?, saga: SagaRecord) 
     section {
         h2 { +"Steps" }
         if (steps == null) {
-            p(classes = "quiet") { +"This engine does not know the type ${saga.type}: its steps cannot be shown." }
+            p(classes = "quiet") {
+                +"Its steps cannot be shown: this engine does not know the type ${saga.type}, or its step ${saga.stepIndex}. "
+                +"The saga was written by another version of the application: deploy one that has it."
+            }
             return@section
         }
         ol(classes = "steps") {

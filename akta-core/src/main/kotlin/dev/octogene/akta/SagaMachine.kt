@@ -287,6 +287,7 @@ internal class SagaMachine(private val config: SagaConfig, private val definitio
             "The stuck step of saga ${saga.id} was refused (${saga.refusal}): it cannot be marked done. " +
                 "abort(currentStepApplied = false) gives up; retry calls it again"
         }
+        stepOf(saga)                                                    // its output is the step's: a step it still has
         return saga
     }
 
@@ -310,6 +311,7 @@ internal class SagaMachine(private val config: SagaConfig, private val definitio
         require(!currentStepApplied || saga.step is StepState.Stuck) {
             "The current step of saga ${saga.id} is ${saga.step.status}: it was not applied"
         }
+        if (currentStepApplied) stepOf(saga)                            // it saves the step's output, and undoes it
         // As in markDone: a refused step has nothing to undo, and its compensation must not run.
         require(!currentStepApplied || saga.refusal == null) {
             "The stuck step of saga ${saga.id} was refused (${saga.refusal}), nothing applied: abort with currentStepApplied = false"

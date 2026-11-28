@@ -103,18 +103,31 @@ private val payout = saga("PAYOUT") {
     }
 }
 
+/*
+ * A shipment, in the version deployed before a rollback: three steps. The demo's engine runs the version rolled back
+ * to, which has two, and a saga v2 left stuck on its third step is shown and refused as such.
+ */
+private val shipmentV2 = saga("SHIPMENT") {
+    step<String>("pack") { execute { "PK-5" }; compensate { }; logAs { it } }
+    step<String>("print-label") { execute { "LBL-5" }; compensate { }; logAs { it } }
+    step("notify-carrier") { execute { throw StepNotSent("carrier API: 502 Bad Gateway") } }
+}
+
+private val shipment = saga("SHIPMENT") {
+    step<String>("pack") { execute { "PK-5" }; compensate { }; logAs { it } }
+    step<String>("print-label") { execute { "LBL-5" }; compensate { }; logAs { it } }
+}
+
 public fun main() {
     val repository = InMemorySagaRepository()
     val transactions = InMemorySagaTransactions(repository)
-    val definitions = listOf(reservation, itemSetup, booking, approval, export, invoice, subscription, payout)
-    val engine = SagaEngine(
-        transactions, repository, definitions, KotlinxJsonSagaSerializer(),
-        SagaConfig(maxAttempts = 1, settleDelay = Duration.ZERO, checkRetryDelay = 5.seconds),
-    )
+    val definitions = listOf(reservation, itemSetup, booking, approval, export, invoice, subscription, payout, shipment)
+    val config = SagaConfig(maxAttempts = 1, settleDelay = Duration.ZERO, checkRetryDelay = 5.seconds)
+    val engine = SagaEngine(transactions, repository, definitions, KotlinxJsonSagaSerializer(), config)
 
-    fun start(definition: SagaDefinition<Unit>, key: String) = runBlocking {
-        val id = transactions.inTransaction { engine.create(definition, key) }
-        engine.run(id, Clock.System.now() + 5.seconds)
+    fun start(definition: SagaDefinition<Unit>, key: String, on: SagaEngine = engine) = runBlocking {
+        val id = transactions.inTransaction { on.create(definition, key) }
+        on.run(id, Clock.System.now() + 5.seconds)
     }
     start(reservation, "order:3034")                                         // CANNOT_TELL
     start(itemSetup, "item:3034257BF7194E4000001A85")                         // TOO_MANY_ATTEMPTS
@@ -125,6 +138,9 @@ public fun main() {
     start(invoice, "invoice:118")                                             // HOOK_FAILED
     start(subscription, "customer:12")                                        // WAITING, for a day
     start(payout, "payout:31")                                                // KEY_EXPIRED, within a minute or so
+    // TOO_MANY_ATTEMPTS on step 2, by the version before the rollback: this engine has no step 2 of SHIPMENT.
+    val beforeRollback = SagaEngine(transactions, repository, listOf(shipmentV2), KotlinxJsonSagaSerializer(), config)
+    start(shipmentV2, "shipment:5", on = beforeRollback)
     failedOnce.add("catalog/item:done")
     start(itemSetup, "item:done")                                             // COMPLETED
 
