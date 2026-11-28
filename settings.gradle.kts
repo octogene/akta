@@ -10,4 +10,5 @@ dependencyResolutionManagement {
 // akta-exposed: the PostgreSQL store, with Exposed, and its schema.
 // akta-ktor: an admin API for operators, mounted in a Ktor application.
 // akta-ktor-console: an operators' console, HTML pages with htmx, mounted the same way.
-include("akta-core", "akta-exposed", "akta-ktor", "akta-ktor-console")
+// akta-benchmarks: JMH benchmarks of the engine, in memory and against PostgreSQL. Not published.
+include("akta-core", "akta-exposed", "akta-ktor", "akta-ktor-console", "akta-benchmarks")

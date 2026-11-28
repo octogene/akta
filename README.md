@@ -75,6 +75,8 @@ It targets Kotlin 2.x on JVM 17+, Exposed 1.x and PostgreSQL 12+. There is no pu
 ./gradlew test             # unit tests, and the PostgreSQL tests (Testcontainers: Docker required)
 ./gradlew stressTest       # many sagas, random failures and crashes, invariants checked (about 10 s)
 ./gradlew benchmark        # the cost of a saga against PostgreSQL (about 40 s)
+./gradlew :akta-benchmarks:jmh                          # JMH: the engine in memory and against PostgreSQL (about 6 min)
+./gradlew :akta-benchmarks:jmh -Pjmh.includes=InMemory  # only the benchmarks matching a regex; options in akta-benchmarks/build.gradle.kts
 ./gradlew checkKotlinAbi   # the public API matches api/*.api; after a change made on purpose: ./gradlew updateKotlinAbi
 ```
 
