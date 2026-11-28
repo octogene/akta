@@ -14,6 +14,7 @@ The [How it works](../how-it-works/index.md) pages describe what the engine does
 | `SagaStore.kt` | Transactions, the row read as a phase and saved back, the log, listener events |
 | `SagaSignals.kt` | Signals: delivered by `signal()`, consumed through `onSignal` when the saga runs |
 | `SagaManualActions.kt` | `retry`, `markDone`, `abort`, `markCompensated`, `cancel` |
+| `SagaReads.kt` | The reads for operators: `detail`, `steps`, `actions`, `findStuck`, `findByKey`, `history`, `stats`… Plain reads, no lock taken |
 | `SagaData.kt` | Small shared helpers: erased type aliases, decoding stored data, `describe`, `isFatal` |
 | `SagaRepository.kt`, `SagaModel.kt` | The storage interface and the stored types (`SagaRecord`, `StepStatus`, `StuckReason`…) |
 

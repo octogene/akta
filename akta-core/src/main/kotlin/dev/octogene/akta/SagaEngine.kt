@@ -31,6 +31,8 @@ import kotlin.uuid.Uuid
  * - SagaStore: the transactions, the row read as a phase and saved back, the log, and listener events.
  * - SagaSignals: signals, delivered by signal() and consumed through onSignal when the saga runs.
  * - SagaManualActions: retry, markDone, abort, markCompensated and cancel.
+ * - SagaReads: the reads for operators (a saga's detail and steps, the stuck ones, a key's, the history, the stats,
+ *   the actions a saga takes), each a plain read in a transaction of its own.
  */
 
 /**
@@ -71,6 +73,8 @@ public class SagaEngine(
         runOn = { id, deadline -> run(id, deadline) },
         postpone = ::postpone,
     )
+
+    private val reads = SagaReads(store, machine, serializer, this.definitions, outputFor = manualActions::outputFor)
 
     init {
         require(this.definitions.size == definitions.size) { "Duplicate saga types" }
@@ -295,7 +299,27 @@ public class SagaEngine(
     /** What [resumeDue] did: how many sagas it looked at, and the ones that threw. */
     public data class ResumeResult(val sagas: Int, val failures: Map<Uuid, Throwable>)
 
-    public suspend fun find(id: Uuid): SagaRecord? = store.tx { repository.find(id) }
+    // ---- Reads for operators ----------------------------------------------------------------
+    //
+    // Done by SagaReads: plain reads, no lock taken, each in a transaction of its own.
+
+    public suspend fun find(id: Uuid): SagaRecord? = reads.find(id)
+
+    /** The sagas [ids], those that exist, in the order given: in one transaction, not one each. */
+    public suspend fun findAll(ids: Collection<Uuid>): List<SagaRecord> = reads.findAll(ids)
+
+    /**
+     * Stuck sagas, stuck longest first: what an admin screen lists. Each carries its [SagaRecord.stuckReason],
+     * which says what to do. For the next page, pass `StuckCursor.after(lastOfThePage)` as [after].
+     */
+    public suspend fun findStuck(limit: Int = 100, types: Collection<String>? = null, after: StuckCursor? = null): List<SagaRecord> =
+        reads.findStuck(limit, types, after)
+
+    /**
+     * The sagas of a business key, newest first: the unfinished one if any, then the finished ones still kept.
+     * What an operator searches by ("why is item 3034… stuck?"); then [history] for one of them.
+     */
+    public suspend fun findByKey(key: String, limit: Int = 20): List<SagaRecord> = reads.findByKey(key, limit)
 
     /**
      * The steps of the saga [id], in the order of its definition, and where each stands: done, current, pending,
@@ -306,124 +330,23 @@ public class SagaEngine(
      *
      * @throws IllegalArgumentException if the saga's type is not one this engine knows.
      */
-    public suspend fun steps(id: Uuid): List<SagaStepProgress>? {
-        val read = store.tx {
-            val saga = repository.find(id) ?: return@tx null
-            definition(saga.type)
-            saga to readSteps(saga)
-        } ?: return null
-        return progressOf(read.first, definition(read.first.type), read.second)
-    }
+    public suspend fun steps(id: Uuid): List<SagaStepProgress>? = reads.steps(id)
 
     /**
      * The saga [id] and what its detail page shows, in one transaction: its [steps], its [actions], and the latest
      * [historyLimit] entries of its history. Null if there is no such saga. For a type this engine does not know, or a
      * row it cannot read, its steps are null rather than thrown.
      */
-    public suspend fun detail(id: Uuid, historyLimit: Int = 200): SagaDetail? {
-        require(historyLimit >= 1) { "historyLimit must be at least 1" }
-        val read = store.tx {
-            val saga = repository.find(id) ?: return@tx null
-            val steps = if (saga.type in definitions) readSteps(saga) else null
-            Triple(saga, steps, repository.recentHistory(id, historyLimit + 1))
-        } ?: return null
-        val (saga, stepsRead, history) = read
-        val def = definitions[saga.type]
-        val steps = if (def == null || stepsRead == null) {
-            null
-        } else {
-            try {
-                progressOf(saga, def, stepsRead)
-            } catch (_: IllegalStateException) {
-                null                                                    // a row the engine must never have written
-            } catch (_: IndexOutOfBoundsException) {
-                null                                                    // a step its definition no longer has
-            }
-        }
-        return SagaDetail(saga, steps, actions(saga), history.takeLast(historyLimit), earlierHistory = history.size > historyLimit)
-    }
-
-    /** What [progressOf] needs, read in the caller's transaction: the saga's step results, and whether its signal is kept. */
-    private class StepsRead(val results: List<StepResultRecord>, val signalKept: Boolean)
-
-    private fun readSteps(saga: SagaRecord): StepsRead {
-        val current = definitions[saga.type]?.steps?.getOrNull(saga.stepIndex) as? SignalStep<*, *>
-        val signalKept = current != null && repository.signal(saga.id, current.signal) != null
-        return StepsRead(repository.stepResults(saga.id), signalKept)
-    }
-
-    private fun progressOf(saga: SagaRecord, def: AnyDefinition, read: StepsRead): List<SagaStepProgress> {
-        val results = read.results
-        val signalKept = read.signalKept
-        val phase = saga.phase()
-        val byIndex = results.associateBy { it.stepIndex }
-        val progress = machine.progress(phase, def.steps.size, byIndex.mapValues { it.value.compensatedAt != null })
-        return def.steps.indices.map { index ->
-            val step = def.stepAt(index)
-            val result = byIndex[index]
-            // markDone and abort take an output only on the current step of a saga running forward.
-            val output = if (phase is SagaPhase.Running && progress[index] == StepProgress.CURRENT) {
-                manualActions.outputFor(step, saved = result != null && result.compensatedAt == null, signalKept)
-            } else {
-                null
-            }
-            SagaStepProgress(
-                index, step.name, progress[index], ref = result?.let { ref(step, it) }, doneAt = result?.doneAt,
-                compensatedAt = result?.compensatedAt, output = output,
-            )
-        }
-    }
-
-    /** What the step's `logAs` says of its saved output; null if it says nothing, or the output cannot be read. */
-    private fun ref(step: AnyStep, result: StepResultRecord): String? {
-        val type = step.outputType ?: return describe(step, Unit)
-        val text = result.output ?: return describe(step, null)
-        val value = try {
-            serializer.decodeSaved(text, type) { "the output of step '${step.name}'" }
-        } catch (_: SagaDataException) {
-            return null
-        }
-        return describe(step, value)
-    }
-
-    // ---- Reads for operators ----------------------------------------------------------------
-
-    /**
-     * Stuck sagas, stuck longest first: what an admin screen lists. Each carries its [SagaRecord.stuckReason],
-     * which says what to do. For the next page, pass `StuckCursor.after(lastOfThePage)` as [after].
-     */
-    public suspend fun findStuck(limit: Int = 100, types: Collection<String>? = null, after: StuckCursor? = null): List<SagaRecord> {
-        require(limit >= 1) { "limit must be at least 1" }
-        return store.tx { repository.findStuck(limit, types, after) }
-    }
-
-    /**
-     * The sagas of a business key, newest first: the unfinished one if any, then the finished ones still kept.
-     * What an operator searches by ("why is item 3034… stuck?"); then [history] for one of them.
-     */
-    public suspend fun findByKey(key: String, limit: Int = 20): List<SagaRecord> {
-        require(limit >= 1) { "limit must be at least 1" }
-        return store.tx { repository.findByKey(key, limit) }
-    }
+    public suspend fun detail(id: Uuid, historyLimit: Int = 200): SagaDetail? = reads.detail(id, historyLimit)
 
     /** Everything that happened to a saga, oldest first. */
-    public suspend fun history(sagaId: Uuid): List<SagaLogEntry> = store.tx { repository.history(sagaId) }
+    public suspend fun history(sagaId: Uuid): List<SagaLogEntry> = reads.history(sagaId)
 
     /** The latest [limit] entries of a saga's history, oldest first. */
-    public suspend fun history(sagaId: Uuid, limit: Int): List<SagaLogEntry> {
-        require(limit >= 1) { "limit must be at least 1" }
-        return store.tx { repository.recentHistory(sagaId, limit) }
-    }
-
-    /** The sagas [ids], those that exist, in the order given: in one transaction, not one each. */
-    public suspend fun findAll(ids: Collection<Uuid>): List<SagaRecord> =
-        if (ids.isEmpty()) emptyList() else store.tx { ids.mapNotNull { repository.find(it) } }
+    public suspend fun history(sagaId: Uuid, limit: Int): List<SagaLogEntry> = reads.history(sagaId, limit)
 
     /** What the request with this trace id did to sagas, oldest first. */
-    public suspend fun historyByTrace(traceId: String, limit: Int = 200): List<SagaLogEntry> {
-        require(limit >= 1) { "limit must be at least 1" }
-        return store.tx { repository.historyByTrace(traceId, limit) }
-    }
+    public suspend fun historyByTrace(traceId: String, limit: Int = 200): List<SagaLogEntry> = reads.historyByTrace(traceId, limit)
 
     /**
      * Counts and ages of the unfinished sagas, for gauges and alerts: stuck sagas by reason, the oldest
@@ -431,7 +354,7 @@ public class SagaEngine(
      * unfinished saga (one grouped query on PostgreSQL), never the finished ones: sample it about once a
      * minute, not per request.
      */
-    public suspend fun stats(types: Collection<String>? = null): SagaStats = store.tx { repository.stats(store.now(), types) }
+    public suspend fun stats(types: Collection<String>? = null): SagaStats = reads.stats(types)
 
     // ---- Retention --------------------------------------------------------------------------
 
@@ -467,14 +390,7 @@ public class SagaEngine(
      * moved on since it was read, or the output given to [markDone] or [abort] does not fit the step.
      * A row the engine must never have written refuses every action, saying why, rather than throwing.
      */
-    public fun actions(saga: SagaRecord): List<ManualActionCheck> {
-        val phase = try {
-            saga.phase()
-        } catch (e: IllegalStateException) {
-            return ManualAction.entries.map { ManualActionCheck(it, e.message ?: e.toString()) }
-        }
-        return machine.actions(phase, store.now())
-    }
+    public fun actions(saga: SagaRecord): List<ManualActionCheck> = reads.actions(saga, store.now())
 
     /**
      * Retries the stuck step. Forward, this EXECUTES the step again without checking first:
