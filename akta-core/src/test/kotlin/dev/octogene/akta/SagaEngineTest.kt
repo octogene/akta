@@ -613,8 +613,8 @@ class SagaEngineTest {
     fun `a saga that throws on every resume is postponed, so it cannot starve the others`() {
         lateinit var poison: Uuid
         val failing = object : SagaRepository by repository {
-            override fun results(sagaId: Uuid): Map<String, String?> =
-                if (sagaId == poison) throw IllegalStateException("corrupted row") else repository.results(sagaId)
+            override fun stepResults(sagaId: Uuid): List<StepResultRecord> =
+                if (sagaId == poison) throw IllegalStateException("corrupted row") else repository.stepResults(sagaId)
         }
         val definition = definition("TEST", listOf(FakeStep("stock", { "STK-1" })))
         val engine = newEngine(InMemorySagaTransactions(repository), failing, listOf(definition), clock = clock)
@@ -637,11 +637,11 @@ class SagaEngineTest {
         assertEquals(setOf(poison), runBlocking { engine.resumeDue(limit = 1) }.failures.keys)
     }
 
-    /** A repository whose results cannot be read while [broken]: every claim of a due saga throws. */
+    /** A repository whose step results cannot be read while [broken]: every claim of a due saga throws. */
     private var broken = false
     private val unreadable = object : SagaRepository by repository {
-        override fun results(sagaId: Uuid): Map<String, String?> =
-            if (broken) throw IllegalStateException("corrupted row") else repository.results(sagaId)
+        override fun stepResults(sagaId: Uuid): List<StepResultRecord> =
+            if (broken) throw IllegalStateException("corrupted row") else repository.stepResults(sagaId)
     }
 
     private fun SagaEngine.resumeLater(d: Duration): SagaEngine.ResumeResult {
@@ -1277,8 +1277,8 @@ class SagaEngineTest {
         var resultsCalls = 0
         val failingOnce = object : SagaRepository by repository {
             // Call 1: claim of step 1. Call 2: claim of step 2, in the transaction recording step 1.
-            override fun results(sagaId: Uuid): Map<String, String?> =
-                if (++resultsCalls == 2) throw IllegalStateException("statement timeout") else repository.results(sagaId)
+            override fun stepResults(sagaId: Uuid): List<StepResultRecord> =
+                if (++resultsCalls == 2) throw IllegalStateException("statement timeout") else repository.stepResults(sagaId)
         }
         val definition = definition("TEST", listOf(FakeStep("stock", { "STK-1" }), FakeStep("booking", { "RES-1" })))
         val engine = newEngine(InMemorySagaTransactions(repository), failingOnce, listOf(definition), clock = clock)

@@ -538,8 +538,8 @@ class SagaSignalTest {
 
     private var broken = false
     private val unreadable = object : SagaRepository by repository {
-        override fun results(sagaId: Uuid): Map<String, String?> =
-            if (broken) throw IllegalStateException("corrupted row") else repository.results(sagaId)
+        override fun stepResults(sagaId: Uuid): List<StepResultRecord> =
+            if (broken) throw IllegalStateException("corrupted row") else repository.stepResults(sagaId)
     }
 
     /** A reservation stopped by resume failures at its timeout, its check never run; then readable again. */

@@ -171,10 +171,10 @@ public class ExposedSagaRepository : SagaRepository {
             .limit(limit)
             .map { it[SagaTable.id] }
 
+    // Read on every claim: sorted here, a few rows, rather than by PostgreSQL, which sorts them.
     override fun stepResults(sagaId: Uuid): List<StepResultRecord> =
         SagaStepResultTable.selectAll()
             .where { SagaStepResultTable.sagaId eq sagaId }
-            .orderBy(SagaStepResultTable.stepIndex)
             .map {
                 StepResultRecord(
                     stepIndex = it[SagaStepResultTable.stepIndex],
@@ -184,6 +184,7 @@ public class ExposedSagaRepository : SagaRepository {
                     compensatedAt = it[SagaStepResultTable.compensatedAt]?.toKotlin(),
                 )
             }
+            .sortedBy { it.stepIndex }
 
     override fun results(sagaId: Uuid): Map<String, String?> =
         SagaStepResultTable.selectAll()

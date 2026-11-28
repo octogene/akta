@@ -814,7 +814,10 @@ public class SagaEngine(
 
     // ---- Saga data --------------------------------------------------------------------------
 
-    /** The saga's input and the outputs of its completed steps, decoded. Throws [SagaDataException]. */
+    /**
+     * The saga's input and the outputs of its completed steps, decoded. Throws [SagaDataException], also when a saved
+     * step is not the definition's step at its index (see [checkSteps]).
+     */
     private fun context(saga: SagaPhase, def: AnyDefinition): SagaContext<Any?> {
         val inputType = def.inputType
         val input = if (inputType == null) {
@@ -823,7 +826,10 @@ public class SagaEngine(
             val text = saga.identity.input ?: throw SagaDataException("Saga ${saga.id} has no stored input")
             serializer.decodeSaved(text, inputType) { "the input of saga ${saga.id}" }
         }
-        val stored = repository.results(saga.id)
+        // The same read results() makes, with each result's index too: the steps are checked at no extra cost.
+        val saved = repository.stepResults(saga.id)
+        checkSteps(saga, def, saved)
+        val stored = saved.filter { it.compensatedAt == null }.associate { it.stepName to it.output }
         val outputs = def.steps.filter { it.name in stored }.associate { step ->
             val type = step.outputType
             val text = stored[step.name]
@@ -834,6 +840,26 @@ public class SagaEngine(
             }
         }
         return SagaContext(saga.id, saga.identity.key, input, outputs)
+    }
+
+    /**
+     * Each step [saved] for the saga is the definition's step at its index, by name. A saga runs its current step by
+     * index, and finds the outputs before it by name: with a step inserted, removed or renamed before the current one,
+     * it would run a step again that it did already, or another one in its place, and undo steps it never did. Stopped
+     * instead: the saga is postponed, then stuck (RESUME_FAILING) with why, until a version that matches is deployed.
+     * Steps appended after the current one pass: they are the one change safe for running sagas.
+     */
+    private fun checkSteps(saga: SagaPhase, def: AnyDefinition, saved: List<StepResultRecord>) {
+        for (result in saved) {
+            val now = def.steps.getOrNull(result.stepIndex)?.name
+            if (now == result.stepName) continue
+            val there = now?.let { "has '$it' there" } ?: "has no step ${result.stepIndex} (it has ${def.steps.size})"
+            throw SagaDataException(
+                "Saga ${saga.id} did step ${result.stepIndex} as '${result.stepName}', but saga type ${saga.type} $there: " +
+                    "its steps changed under the saga. Deploy the version it ran with; only steps appended at the end are " +
+                    "safe for running sagas, any other change takes a new saga type",
+            )
+        }
     }
 
     /** Logs an event on the step that [work] ran. */

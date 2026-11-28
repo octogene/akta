@@ -375,6 +375,75 @@ class SagaDslTest {
         }
     }
 
+    // ---- Steps changed under running sagas --------------------------------------------------
+
+    private val labels = mutableListOf<String>()
+    private var carrierUp = false
+
+    /** A shipment of [steps] names, in that order: print-label counts its calls, notify-carrier fails until [carrierUp]. */
+    private fun shipment(vararg steps: String) = saga("SHIPMENT") {
+        for (name in steps) {
+            step<String>(name) {
+                execute {
+                    when (name) {
+                        "print-label", "create-label" -> "LBL-${labels.size + 1}".also { labels += it }
+                        "notify-carrier" -> if (carrierUp) "CAR-1" else throw StepNotSent("carrier API: 502")
+                        else -> name.uppercase()
+                    }
+                }
+                compensate { }
+            }
+        }
+    }
+
+    /** A shipment the version with [steps] left stuck on notify-carrier, retried by the version with [now]. */
+    private fun retriedAfterDeploy(steps: List<String>, now: List<String>): SagaRecord {
+        val before = shipment(*steps.toTypedArray())
+        val config = SagaConfig(maxAttempts = 1)
+        val id = engine(before, config = config).create(before, "shipment:5")
+        runBlocking { engine(before, config = config).run(id, this@SagaDslTest.now + 10.seconds) }
+        assertEquals(StepStatus.STUCK, repository.find(id)!!.stepStatus)
+        carrierUp = true
+        return runBlocking { engine(shipment(*now.toTypedArray()), config = config).retry(id, "alice") }
+    }
+
+    @Test
+    fun `a step inserted before the current one stops the saga, instead of running a step it did again`() {
+        val saga = retriedAfterDeploy(
+            steps = listOf("pack", "print-label", "notify-carrier"),
+            now = listOf("pack", "weigh", "print-label", "notify-carrier"),
+        )
+
+        assertEquals(StuckReason.RESUME_FAILING, saga.stuckReason)
+        assertEquals(listOf("LBL-1"), labels)                                   // no second label, no weighing
+        val lastError = saga.lastError!!
+        assertTrue("did step 1 as 'print-label', but saga type SHIPMENT has 'weigh' there" in lastError, lastError)
+        assertTrue("only steps appended at the end are safe" in lastError, lastError)
+    }
+
+    @Test
+    fun `a step renamed before the current one stops the saga, instead of losing its output`() {
+        val saga = retriedAfterDeploy(
+            steps = listOf("pack", "print-label", "notify-carrier"),
+            now = listOf("pack", "create-label", "notify-carrier"),
+        )
+
+        assertEquals(StuckReason.RESUME_FAILING, saga.stuckReason)
+        assertTrue("did step 1 as 'print-label', but saga type SHIPMENT has 'create-label' there" in saga.lastError!!, saga.lastError)
+    }
+
+    @Test
+    fun `steps appended after the current one are run, the one change safe for running sagas`() {
+        val saga = retriedAfterDeploy(
+            steps = listOf("pack", "print-label", "notify-carrier"),
+            now = listOf("pack", "print-label", "notify-carrier", "track"),
+        )
+
+        assertEquals(SagaState.COMPLETED, saga.state)
+        assertEquals(listOf("LBL-1"), labels)
+        assertEquals(setOf("pack", "print-label", "notify-carrier", "track"), repository.storedResults(saga.id).map { it.stepName }.toSet())
+    }
+
     @Test
     fun `markDone checks the output against the step's type`() {
         val definition = saga("T") {
