@@ -1,6 +1,7 @@
 package dev.octogene.akta.console
 
 import dev.octogene.akta.ManualAction
+import dev.octogene.akta.SagaEvents
 import dev.octogene.akta.SagaRecord
 import dev.octogene.akta.SagaState
 import dev.octogene.akta.SagaStepProgress
@@ -100,5 +101,71 @@ internal fun consequence(action: ManualAction, saga: SagaRecord, steps: List<Sag
         ManualAction.ABORT_CURRENT_STEP_APPLIED -> "Gives up, '$current' taken as applied: ${undoes(current)}."
         ManualAction.MARK_COMPENSATED -> "The undo of '$current' is taken as done (by hand, or nothing to undo): the saga undoes the steps before."
         ManualAction.CANCEL -> "Abandons the saga: it undoes what it did, once no call is in flight."
+    }
+}
+
+/** How the timeline shows a history entry: its dot's colour. */
+internal enum class EventKind { OK, FAILED, WARNING, REFUSED, MANUAL, INFO }
+
+internal fun kindOf(event: String): EventKind {
+    val outcome = event.substringAfter(':', missingDelimiterValue = "")
+    return when {
+        event.startsWith("MANUAL_") || event == SagaEvents.CANCEL_REQUESTED -> EventKind.MANUAL
+        outcome == "Rejected" || event == SagaEvents.CANCELLED -> EventKind.REFUSED
+        outcome == "Done" || outcome == "Compensated" -> EventKind.OK
+        event in setOf(SagaEvents.CREATED, SagaEvents.FINISHED, SagaEvents.SIGNAL_RECEIVED, SagaEvents.NOTHING_TO_UNDO) -> EventKind.OK
+        outcome in setOf("Unknown", "NotSent", "CheckFailed", "CompensationFailed", "OutputUnstorable", "CannotTell") -> EventKind.FAILED
+        event in setOf(SagaEvents.RECORD_FAILED, SagaEvents.RESUME_FAILED, SagaEvents.HOOK_FAILED, SagaEvents.KEY_EXPIRED) -> EventKind.FAILED
+        event in setOf(SagaEvents.LOCK_EXPIRED, SagaEvents.WAIT_TIMED_OUT, SagaEvents.LATE_RESULT_IGNORED, SagaEvents.NOT_CALLED) -> EventKind.WARNING
+        else -> EventKind.INFO
+    }
+}
+
+/** A history event in words: `EXECUTE:Unknown` is "Call · outcome unknown", `MANUAL_RETRY` "Retried". */
+internal fun labelOf(event: String): String {
+    val action = event.substringBefore(':')
+    val outcome = event.substringAfter(':', missingDelimiterValue = "")
+    if (outcome.isNotEmpty()) {
+        val what = when (action) {
+            "EXECUTE" -> "Call"
+            "CHECK" -> "Check"
+            "COMPENSATE" -> "Undo"
+            else -> action.lowercase().replaceFirstChar { it.uppercase() }
+        }
+        val how = when (outcome) {
+            "Done" -> if (action == "CHECK") "found applied" else "done"
+            "Compensated" -> "done"
+            "Unknown" -> "outcome unknown"
+            "NotSent" -> "not sent"
+            "Rejected" -> "refused"
+            "NotDone" -> "not applied"
+            "CannotTell" -> "cannot tell"
+            "CheckFailed", "CompensationFailed" -> "failed"
+            "OutputUnstorable" -> "output not stored"
+            else -> outcome
+        }
+        return "$what · $how"
+    }
+    return when (event) {
+        SagaEvents.CREATED -> "Created"
+        SagaEvents.FINISHED -> "Finished"
+        SagaEvents.MANUAL_RETRY -> "Retried"
+        SagaEvents.MANUAL_DONE -> "Marked done"
+        SagaEvents.MANUAL_ABORT -> "Aborted"
+        SagaEvents.MANUAL_COMPENSATED -> "Marked compensated"
+        SagaEvents.CANCEL_REQUESTED -> "Cancellation requested"
+        SagaEvents.CANCELLED -> "Cancelled"
+        SagaEvents.WAIT_STARTED -> "Waiting for its signal"
+        SagaEvents.WAIT_TIMED_OUT -> "Wait timed out"
+        SagaEvents.SIGNAL_RECEIVED -> "Signal received"
+        SagaEvents.LOCK_EXPIRED -> "Lock expired: the call's pod stopped"
+        SagaEvents.LATE_RESULT_IGNORED -> "Late result ignored"
+        SagaEvents.NOT_CALLED -> "Not called: no time left"
+        SagaEvents.NOTHING_TO_UNDO -> "Nothing to undo"
+        SagaEvents.RECORD_FAILED -> "Outcome could not be recorded"
+        SagaEvents.RESUME_FAILED -> "Could not run"
+        SagaEvents.HOOK_FAILED -> "Hook failed"
+        SagaEvents.KEY_EXPIRED -> "Idempotency key expired"
+        else -> event.lowercase().replace('_', ' ').replaceFirstChar { it.uppercase() }
     }
 }

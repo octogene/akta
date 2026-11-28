@@ -391,24 +391,63 @@ private fun FlowContent.outputField(need: OutputNeed?, type: String?, saved: Boo
     }
 }
 
+/**
+ * The history as a timeline, the latest first: what happened last is what an operator reads first. Entries that
+ * repeat (the same event, step, detail and author in a row: a saga retried again and again) are one, with how many.
+ */
 private fun FlowContent.history(entries: List<SagaLogEntry>, earlier: Boolean, now: Instant) {
     section {
         h2 { +"History" }
-        if (earlier) p(classes = "quiet") { +"The latest ${entries.size} entries: earlier ones are not shown." }
-        table {
-            thead { tr { th { +"At" }; th { +"Step" }; th { +"Event" }; th { +"Detail" }; th { +"By" } } }
-            tbody {
-                for (entry in entries) {
-                    tr {
-                        td { +at(entry.at, now) }
-                        td { +(entry.stepName ?: "—") }
-                        td { code { +entry.event } }
-                        td { +(entry.detail ?: "") }
-                        td { +(entry.actor ?: "") }
+        ol(classes = "timeline") {
+            for (run in repeats(entries.asReversed())) {
+                val entry = run.first()
+                li(classes = "event ${kindOf(entry.event).name.lowercase()}") {
+                    div(classes = "when") {
+                        +ago(entry.at, now)
+                        span(classes = "at") { +moment(entry.at) }
+                    }
+                    div(classes = "what") {
+                        p(classes = "title") {
+                            span(classes = "label") { +labelOf(entry.event) }
+                            entry.stepName?.let { span(classes = "step") { +it } }
+                            if (run.size > 1) span(classes = "repeat") { +"×${run.size}, since ${ago(run.last().at, now)}" }
+                            entry.actor?.let { span(classes = "by") { +"by $it" } }
+                        }
+                        entry.detail?.let { p(classes = "detail") { +it } }
+                        p(classes = "raw") {
+                            code { +entry.event }
+                            entry.traceId?.let { code { +"trace $it" } }
+                        }
                     }
                 }
             }
         }
+        if (earlier) p(classes = "quiet") { +"The latest ${entries.size} entries: earlier ones are not shown." }
+    }
+}
+
+/** [entries] in runs of the same event, step, detail and author, in the order given. */
+private fun repeats(entries: List<SagaLogEntry>): List<List<SagaLogEntry>> {
+    val runs = mutableListOf<MutableList<SagaLogEntry>>()
+    for (entry in entries) {
+        val last = runs.lastOrNull()?.first()
+        val same = last != null && last.event == entry.event && last.stepName == entry.stepName &&
+            last.detail == entry.detail && last.actor == entry.actor
+        if (same) runs.last() += entry else runs += mutableListOf(entry)
+    }
+    return runs
+}
+
+/** An instant to the second, in UTC. */
+private fun moment(instant: Instant): String = instant.toString().substringBefore('.').removeSuffix("Z").replace('T', ' ') + " UTC"
+
+/** How long ago [instant] was: "just now", "4 min ago". */
+private fun ago(instant: Instant, now: Instant): String {
+    val ago = now - instant
+    return when {
+        ago.absoluteValue < 1.seconds -> "just now"
+        ago.isNegative() -> "in ${shortly(-ago)}"
+        else -> "${shortly(ago)} ago"
     }
 }
 
