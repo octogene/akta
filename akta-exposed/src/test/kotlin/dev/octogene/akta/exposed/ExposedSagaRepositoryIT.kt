@@ -24,6 +24,7 @@ import kotlinx.coroutines.runBlocking
 import kotlinx.serialization.Serializable
 import org.jetbrains.exposed.v1.core.DatabaseConfig
 import org.jetbrains.exposed.v1.jdbc.Database
+import org.jetbrains.exposed.v1.jdbc.transactions.suspendTransaction
 import org.jetbrains.exposed.v1.jdbc.transactions.transaction
 import org.junit.jupiter.api.AfterAll
 import org.junit.jupiter.api.BeforeAll
@@ -115,6 +116,56 @@ class ExposedSagaRepositoryIT {
         // The default stays Dispatchers.IO, whose threads are named after it.
         val thread = runBlocking { ExposedSagaTransactions(database).inTransaction { Thread.currentThread().name } }
         assertTrue(thread.startsWith("DefaultDispatcher-worker"), thread)
+    }
+
+    @Test
+    fun `the engine refuses to run inside the caller's Exposed transaction, which would have held its claim`() {
+        var calls = 0
+        val engine = engine("stock" to { calls++; "STK-1" })
+
+        val error = assertFailsWith<IllegalStateException> {
+            runBlocking {
+                suspendTransaction(database) {
+                    val id = engine.create(current!!, "item-nested")
+                    engine.run(id, Clock.System.now() + 10.seconds)        // joined, nothing committed before the call
+                }
+            }
+        }
+
+        assertTrue("inside an Exposed transaction" in error.message.orEmpty(), error.message)
+        assertEquals(0, calls)                                             // refused before any call
+        // The error rolled the caller's transaction back: no saga created, none to run blind later.
+        assertEquals(0, runBlocking { engine.findByKey("item-nested", limit = 10) }.size)
+    }
+
+    @Test
+    fun `created in the caller's transaction, the saga runs after its commit`() {
+        var calls = 0
+        val engine = engine("stock" to { calls++; "STK-1" })
+
+        val saga = runBlocking {
+            val id = suspendTransaction(database) { engine.create(current!!, "item-after-commit") }
+            engine.run(id, Clock.System.now() + 10.seconds)
+        }
+
+        assertEquals(SagaState.COMPLETED, saga.state)
+        assertEquals(1, calls)
+    }
+
+    @Test
+    fun `without a database, any Exposed transaction is refused, as Exposed would join it`() {
+        assertFailsWith<IllegalStateException> {
+            runBlocking { suspendTransaction(database) { ExposedSagaTransactions().inTransaction { 1 } } }
+        }
+    }
+
+    @Test
+    fun `a transaction on another database is not refused, as Exposed would not join it`() {
+        val other = Database.connect(url = postgres.jdbcUrl, user = postgres.username, password = postgres.password)
+        val result = runBlocking {
+            suspendTransaction(other) { ExposedSagaTransactions(database).inTransaction { 1 } }
+        }
+        assertEquals(1, result)
     }
 
     @Test
