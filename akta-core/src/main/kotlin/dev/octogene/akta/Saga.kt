@@ -49,7 +49,12 @@ public class StepRef<out O>(public val name: String) {
     override fun toString(): String = "StepRef($name)"
 }
 
-/** What a step sees: the saga's business key, its input, and the outputs of the steps done so far. */
+/**
+ * What a step sees: the saga's business key, its input, and the outputs of the steps done so far.
+ *
+ * Treat the input and the outputs as read-only: within one run of the saga, the steps that follow share the values
+ * decoded, so a change one step makes to them would be seen by the next ones, and never stored.
+ */
 public class SagaContext<out I>(
     public val sagaId: Uuid,
     /** Business key given at creation, e.g. the id of the item being set up. */

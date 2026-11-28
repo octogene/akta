@@ -36,6 +36,32 @@ internal fun SagaSerializer.decodeSaved(text: String, type: KType, what: () -> S
         throw SagaDataException("Cannot read ${what()} as $type: $e", e)
     }
 
+/**
+ * The values decoded during one [SagaEngine.run], kept with the text they were decoded from: each step's context
+ * decodes only what this run has not read yet, so a saga decodes each output once, not once per later step.
+ *
+ * A value is reused only when the stored text is still the same. What changes it (a transaction rolled back, a step
+ * retried with a new output, an operator's markDone) is decoded again, and a compensated step is not read at all, so
+ * there is nothing to invalidate. One run at a time holds the saga's row: an instance is never shared between runs.
+ */
+internal class DecodedData(private val serializer: SagaSerializer) {
+    /** A value and the text it was decoded from. */
+    private class Decoded(val text: String, val value: Any?)
+
+    private var input: Decoded? = null
+    private val outputs = HashMap<String, Decoded>()
+
+    fun input(text: String, type: KType, what: () -> String): Any? {
+        input?.let { if (it.text == text) return it.value }
+        return serializer.decodeSaved(text, type, what).also { input = Decoded(text, it) }
+    }
+
+    fun output(stepName: String, text: String, type: KType, what: () -> String): Any? {
+        outputs[stepName]?.let { if (it.text == text) return it.value }
+        return serializer.decodeSaved(text, type, what).also { outputs[stepName] = Decoded(text, it) }
+    }
+}
+
 /** What saga_log may record about [output]: the step's describe(), never the value. Null if describe() throws. */
 internal fun describe(step: AnyStep, output: Any?): String? =
     try {

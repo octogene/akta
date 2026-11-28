@@ -151,8 +151,9 @@ public class SagaEngine(
         // the next claim, and run() rethrows it at the end, at most callLock later.
         val caller = currentCoroutineContext()
         caller.ensureActive()
+        val decoded = DecodedData(serializer)       // each value decoded once in this run, not once per step
         var cycle: Cycle = if (store.now() < deadline) {
-            withContext(NonCancellable) { claimTx(id, skipLocked, trace) }
+            withContext(NonCancellable) { claimTx(id, skipLocked, trace, decoded) }
         } else {
             Cycle.Rest(saga = null)
         }
@@ -166,10 +167,10 @@ public class SagaEngine(
                     recordTx(current.work, outcome, claimUntil = deadline.takeIf { caller.isActive })
                 }
                 // The hook runs in a transaction of its own, once the outcome that ended the steps is committed.
-                is Cycle.Finish -> withContext(NonCancellable) { finish(id, trace) }
+                is Cycle.Finish -> withContext(NonCancellable) { finish(id, trace, decoded) }
                 // A stored signal is due after an outcome or another signal. It gets a transaction of its own, so
                 // that onSignal throwing cannot roll back what was just recorded.
-                is Cycle.ClaimAgain -> withContext(NonCancellable) { claimTx(id, skipLocked = false, trace) }
+                is Cycle.ClaimAgain -> withContext(NonCancellable) { claimTx(id, skipLocked = false, trace, decoded) }
             }
         }
         caller.ensureActive()
@@ -182,9 +183,9 @@ public class SagaEngine(
      * Transaction 1: claims the saga's next call. If onSignal threw on a signal stored earlier, the claim rolls back
      * and a second transaction stops the saga instead, keeping the signal.
      */
-    private suspend fun claimTx(id: Uuid, skipLocked: Boolean, trace: String?): Cycle =
+    private suspend fun claimTx(id: Uuid, skipLocked: Boolean, trace: String?, decoded: DecodedData): Cycle =
         try {
-            store.tx { claim(id, skipLocked, trace) }
+            store.tx { claim(id, skipLocked, trace, decoded) }
         } catch (e: SignalFailed) {
             Cycle.Rest(store.tx { signals.blockOnStoredSignal(id, e, trace) })
         }
@@ -198,7 +199,7 @@ public class SagaEngine(
             store.tx {
                 val recorded = record(work, outcome) ?: return@tx Cycle.Rest(saga = null)
                 if (claimUntil != null && store.now() < claimUntil) {
-                    claimLocked(recorded, work.trace, chained = true)
+                    claimLocked(recorded, work.trace, work.decoded, chained = true)
                 } else {
                     Cycle.Rest(recorded)
                 }
@@ -492,6 +493,8 @@ public class SagaEngine(
         val action: Action,
         val ctx: SagaContext<Any?>,
         val trace: String?,
+        /** What this run has decoded: for the claim of the next step, in the transaction that records this one. */
+        val decoded: DecodedData,
         /** An idempotent step whose key was already used: an earlier attempt may have been applied. */
         val replay: Boolean,
         /** The saga as it was before the claim: what it goes back to when the call could not be made. */
@@ -527,9 +530,9 @@ public class SagaEngine(
     }
 
     /** Transaction 1: claims the current step, if there is something to do now. */
-    private fun claim(id: Uuid, skipLocked: Boolean, trace: String?): Cycle {
+    private fun claim(id: Uuid, skipLocked: Boolean, trace: String?, decoded: DecodedData): Cycle {
         val saga = store.lock(id, skipLocked) ?: return Cycle.Rest(saga = null)
-        return claimLocked(saga, trace)
+        return claimLocked(saga, trace, decoded)
     }
 
     /**
@@ -542,7 +545,7 @@ public class SagaEngine(
      * [chained] is true when this transaction already recorded an outcome or applied a signal. A stored signal then
      * waits for a transaction of its own ([Cycle.ClaimAgain]), so that onSignal throwing cannot roll that back.
      */
-    private fun claimLocked(current: SagaPhase, trace: String?, chained: Boolean = false): Cycle {
+    private fun claimLocked(current: SagaPhase, trace: String?, decoded: DecodedData, chained: Boolean = false): Cycle {
         var saga = current
         var afterChange = chained
         while (true) {
@@ -580,7 +583,7 @@ public class SagaEngine(
             val step = def.stepAt(acting.stepIndex)
             // Decoded before any call. Data that cannot be read throws here and rolls the transaction back; resumeDue
             // then postpones the saga, since another version of the code may be able to read it.
-            val ctx = context(acting, def)
+            val ctx = context(acting, def, decoded)
             val signalStep = if (step is SignalStep<*, *> && acting is SagaPhase.Running) def.signalStepAt(acting.stepIndex) else null
             if (signalStep != null && acting.step is StepState.Waiting) {
                 // The timeout passed without the signal: the step's timeout check decides, claimed below.
@@ -610,7 +613,7 @@ public class SagaEngine(
                 is Claim.Call -> {
                     store.save(claim.saga, now)
                     val key = machine.keyOf(claim.saga, step.name, claim.action)
-                    Cycle.Call(Work(claim.saga, step, claim.action, ctx.forCall(key), trace, claim.replay, unclaimed = acting))
+                    Cycle.Call(Work(claim.saga, step, claim.action, ctx.forCall(key), trace, decoded, claim.replay, unclaimed = acting))
                 }
             }
         }
@@ -777,15 +780,15 @@ public class SagaEngine(
      * retried after backoff, and after [SagaConfig.maxAttempts] failures the saga stops (HOOK_FAILED). A transaction
      * that fails for any other reason counts the same.
      */
-    private suspend fun finish(id: Uuid, trace: String?): Cycle =
+    private suspend fun finish(id: Uuid, trace: String?, decoded: DecodedData): Cycle =
         try {
-            store.tx { finishLocked(id, trace) }
+            store.tx { finishLocked(id, trace, decoded) }
         } catch (e: Throwable) {
             if (e is CancellationException || e.isFatal()) throw e
             Cycle.Rest(store.tx { hookFailedLocked(id, e, trace) })
         }
 
-    private fun finishLocked(id: Uuid, trace: String?): Cycle {
+    private fun finishLocked(id: Uuid, trace: String?, decoded: DecodedData): Cycle {
         val saga = store.lock(id) ?: return Cycle.Rest(saga = null)
         val now = store.now()
         if (saga !is SagaPhase.Finishing || saga.step !is StepState.Ready || saga.due > now) return Cycle.Rest(saga)
@@ -796,7 +799,7 @@ public class SagaEngine(
         // Write the row now, before the hook, not at commit. The hook may read the saga table, or create the next saga
         // for the same key, which the unique index on unfinished sagas refuses while this row still says FINISHING.
         store.flush()
-        val ctx = context(ended, def)
+        val ctx = context(ended, def, decoded)
         if (ended.state == SagaState.COMPLETED) def.onCompleted(ctx) else def.onFailed(ctx)
         return Cycle.Rest(ended)
     }
@@ -816,16 +819,17 @@ public class SagaEngine(
     // ---- Saga data --------------------------------------------------------------------------
 
     /**
-     * The saga's input and the outputs of its completed steps, decoded. Throws [SagaDataException], also when a saved
-     * step is not the definition's step at its index (see [checkSteps]).
+     * The saga's input and the outputs of its completed steps, decoded, or taken from [decoded] when this run already
+     * decoded the same text. Throws [SagaDataException], also when a saved step is not the definition's step at its
+     * index (see [checkSteps]).
      */
-    private fun context(saga: SagaPhase, def: AnyDefinition): SagaContext<Any?> {
+    private fun context(saga: SagaPhase, def: AnyDefinition, decoded: DecodedData): SagaContext<Any?> {
         val inputType = def.inputType
         val input = if (inputType == null) {
             Unit
         } else {
             val text = saga.identity.input ?: throw SagaDataException("Saga ${saga.id} has no stored input")
-            serializer.decodeSaved(text, inputType) { "the input of saga ${saga.id}" }
+            decoded.input(text, inputType) { "the input of saga ${saga.id}" }
         }
         // The same read results() makes, with each result's index too: the steps are checked at no extra cost.
         val saved = repository.stepResults(saga.id)
@@ -837,7 +841,7 @@ public class SagaEngine(
             step.name to when {
                 type == null -> Unit
                 text == null -> null
-                else -> serializer.decodeSaved(text, type) { "the output of step '${step.name}' of saga ${saga.id}" }
+                else -> decoded.output(step.name, text, type) { "the output of step '${step.name}' of saga ${saga.id}" }
             }
         }
         return SagaContext(saga.id, saga.identity.key, input, outputs)
