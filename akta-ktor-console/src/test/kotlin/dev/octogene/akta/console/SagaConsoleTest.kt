@@ -159,6 +159,27 @@ class SagaConsoleTest {
     }
 
     @Test
+    fun `the history is a timeline, the latest first, in words, with repeats as one`() = console {
+        val id = stuck("item-timeline")
+        runBlocking {
+            InMemorySagaTransactions(repository).inTransaction {
+                repeat(3) { repository.log(SagaLogEntry(id, Clock.System.now(), 0, "hold", "RESUME_FAILED", "database down")) }
+            }
+        }
+        down = false
+        act("/saga/$id/retry")
+        val text = page("/saga/$id")
+        val timeline = text.substringAfter("""<ol class="timeline">""").substringBefore("</ol>")
+        // The latest first: the run after the retry, then the retry, the repeats, the first call, the creation.
+        val order = listOf("Call · done", "Retried", "Could not run", "Call · not sent", "Created").map { timeline.indexOf(it) }
+        assertTrue(order.all { it >= 0 } && order == order.sorted(), "$order in $timeline")
+        assertTrue("×3, since" in timeline, timeline)                                       // three alike, as one
+        assertTrue("""class="event manual"""" in timeline && "by alice" in timeline, timeline)
+        assertTrue("""class="event failed"""" in timeline && """class="event ok"""" in timeline, timeline)
+        assertTrue("<code>EXECUTE:NotSent</code>" in timeline, timeline)                    // the event as stored, too
+    }
+
+    @Test
     fun `a long history shows its latest entries, and says the earlier ones are not shown`() = console {
         val id = stuck("item-long")
         runBlocking {

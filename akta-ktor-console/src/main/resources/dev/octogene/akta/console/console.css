@@ -66,3 +66,38 @@ details li .name { font-weight: 600; }
   .action label, .action > p.quiet { grid-column: 1; }
   table { display: block; overflow-x: auto; }
 }
+
+/* The history: a timeline, the latest first, a dot per entry coloured by what it was. */
+:root { --warn: #a86200; --manual: #6b4fc8; }
+@media (prefers-color-scheme: dark) { :root { --warn: #e9b35a; --manual: #b3a1ff; } }
+.timeline { list-style: none; margin: 0; padding: 0; position: relative; }
+.timeline::before { content: ""; position: absolute; top: 6px; bottom: 6px; left: 151px; width: 2px; background: var(--line); }
+.event { display: grid; grid-template-columns: 136px 1fr; gap: 0 32px; position: relative; padding: 6px 0 14px; }
+.event::before {
+  content: ""; position: absolute; left: 146px; top: 9px; width: 12px; height: 12px; border-radius: 50%;
+  background: var(--panel); border: 2px solid var(--none); box-sizing: border-box;
+}
+.event.ok::before { border-color: var(--done); background: var(--done); }
+.event.failed::before { border-color: var(--bad-fg); background: var(--bad-fg); }
+.event.warning::before { border-color: var(--warn); }
+.event.refused::before { border-color: var(--undone); background: var(--undone); }
+.event.manual::before { border-color: var(--manual); background: var(--manual); }
+.event .when { text-align: right; color: var(--muted); font-size: 13px; line-height: 1.35; padding-top: 2px; }
+.event .when .at { display: block; font-size: 11px; }
+.event .what p { margin: 0; }
+.event .title { display: flex; flex-wrap: wrap; gap: 4px 10px; align-items: baseline; }
+.event .label { font-weight: 600; }
+.event.failed .label { color: var(--bad-fg); }
+.event.refused .label { color: var(--undone); }
+.event.manual .label { color: var(--manual); }
+.event .step { font: 13px/1.4 ui-monospace, SFMono-Regular, Menlo, monospace; padding: 0 6px; border: 1px solid var(--line); border-radius: 4px; background: var(--panel); }
+.event .repeat, .event .by { color: var(--muted); font-size: 13px; }
+.event .detail { margin-top: 2px; word-break: break-word; }
+.event .raw { margin-top: 2px; display: flex; flex-wrap: wrap; gap: 8px; color: var(--muted); }
+.event .raw code { font-size: 11px; }
+@media (max-width: 640px) {
+  .timeline::before { left: 5px; }
+  .event { grid-template-columns: 1fr; padding-left: 24px; }
+  .event::before { left: 0; }
+  .event .when { text-align: left; }
+}
