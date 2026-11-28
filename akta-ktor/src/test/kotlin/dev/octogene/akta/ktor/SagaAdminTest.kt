@@ -16,7 +16,9 @@ import io.ktor.client.request.post
 import io.ktor.client.request.setBody
 import io.ktor.client.statement.HttpResponse
 import io.ktor.client.statement.bodyAsText
+import io.ktor.http.ContentType
 import io.ktor.http.HttpStatusCode
+import io.ktor.http.contentType
 import io.ktor.server.routing.route
 import io.ktor.server.routing.routing
 import io.ktor.server.testing.ApplicationTestBuilder
@@ -96,11 +98,19 @@ class SagaAdminTest {
         test()
     }
 
-    private suspend fun ApplicationTestBuilder.post(path: String, body: String = "", operator: String? = "alice") =
-        client.post("/admin/sagas$path") {
-            operator?.let { header("X-Operator", it) }
+    /** An action as a client sends it: JSON, with a body or not. [type] null sends no Content-Type, and no body. */
+    private suspend fun ApplicationTestBuilder.post(
+        path: String,
+        body: String = "",
+        operator: String? = "alice",
+        type: ContentType? = ContentType.Application.Json,
+    ) = client.post("/admin/sagas$path") {
+        operator?.let { header("X-Operator", it) }
+        if (type != null) {
+            contentType(type)
             setBody(body)
         }
+    }
 
     private suspend inline fun <reified T> HttpResponse.read(status: HttpStatusCode = HttpStatusCode.OK): T {
         val text = bodyAsText()
@@ -329,6 +339,34 @@ class SagaAdminTest {
 
         val finished = post("/$id/cancel", """{"reason": "again"}""").read<ErrorView>(HttpStatusCode.Conflict)
         assertEquals("Saga $id is finished: undoing it is a new saga", finished.error)
+    }
+
+    @Test
+    fun `an action another site's page could send answers 415 and changes nothing`() = api {
+        val id = stuckStock("item-csrf")
+        val before = engine.history(id).size
+        // What a cross-site form or a fetch without CORS can send, with the operator's cookies: never JSON.
+        val forged = listOf(
+            Triple("/$id/retry", "", null),                                                          // no Content-Type
+            Triple("/$id/mark-compensated", "", ContentType.Application.FormUrlEncoded),             // an empty form
+            Triple("/$id/cancel", "{\"reason\":\"=x\"}", ContentType.Text.Plain),                // enctype=text/plain
+            Triple("/$id/abort", "{\"currentStepApplied\":true,\"output\":\"=\"}", ContentType.Text.Plain),
+            Triple("/$id/mark-done", "", ContentType.MultiPart.FormData),
+        )
+        for ((path, body, type) in forged) {
+            val error = post(path, body, type = type).read<ErrorView>(HttpStatusCode.UnsupportedMediaType)
+            assertTrue("application/json" in error.error, error.error)
+        }
+        assertEquals(before, engine.history(id).size)                      // nothing done, nothing logged
+        assertEquals("STUCK", engine.find(id)!!.stepStatus.name)
+    }
+
+    @Test
+    fun `an action sent as JSON with a charset is taken`() = api {
+        val id = stuckStock("item-charset")
+        val type = ContentType.Application.Json.withParameter("charset", "utf-8")
+        post("/$id/retry", "{\"newKey\": false}", type = type).read<SagaView>()
+        assertEquals("alice", engine.history(id).single { it.event == SagaEvents.MANUAL_RETRY }.actor)
     }
 
     @Test

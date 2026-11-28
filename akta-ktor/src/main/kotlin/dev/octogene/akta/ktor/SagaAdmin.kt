@@ -4,7 +4,9 @@ import dev.octogene.akta.SagaEngine
 import dev.octogene.akta.SagaRecord
 import dev.octogene.akta.SagaStepProgress
 import dev.octogene.akta.StuckCursor
+import io.ktor.http.BadContentTypeFormatException
 import io.ktor.http.ContentType
+import io.ktor.http.HttpHeaders
 import io.ktor.http.HttpStatusCode
 import io.ktor.server.application.ApplicationCall
 import io.ktor.server.request.receiveText
@@ -36,7 +38,13 @@ import kotlin.uuid.Uuid
  * Bodies are JSON, written and read by the module itself: it does not need ContentNegotiation, and does
  * not depend on how the application configured it. Errors are {"error": "…"}: 400 for a malformed
  * request, 401 when [sagaAdminActions]' actor is null, 404 for an unknown saga, 409 when the engine
- * refuses the action in the saga's current state (the message says why).
+ * refuses the action in the saga's current state (the message says why), 415 for an action posted without
+ * `Content-Type: application/json`.
+ *
+ * Security: an action is only taken from a request sent as `application/json`, with a body or not. Another
+ * site's page can post a form, or a fetch without CORS, carrying your operators' cookies, but not with that
+ * content type: the browser asks the API first (a CORS preflight), which it refuses unless you allow it.
+ * So an authentication by cookie, or any the browser adds by itself, cannot be used from elsewhere.
  */
 
 /** Largest page of stuck sagas, list of a key's sagas, or trace history, one request may ask for. */
@@ -107,7 +115,8 @@ public fun Route.sagaAdminRead(engine: SagaEngine) {
  * - `POST /{id}/mark-compensated` — the stuck compensation was done by hand: go on undoing.
  * - `POST /{id}/cancel` `{"reason": "…"}` — abandon an unfinished saga, compensating it.
  *
- * Each is the [SagaEngine] method of the same name: read its documentation before exposing it.
+ * Each is the [SagaEngine] method of the same name: read its documentation before exposing it. Each is sent
+ * with `Content-Type: application/json`, even without a body: anything else answers 415, changing nothing.
  */
 @OptIn(ExperimentalUuidApi::class)
 public fun Route.sagaAdminActions(engine: SagaEngine, actor: (ApplicationCall) -> String?) {
@@ -148,6 +157,8 @@ private class BadRequest(message: String, cause: Throwable? = null) : Exception(
 
 private class Unauthenticated : Exception("No operator for this request")
 
+private class NotJson : Exception("An action is sent with Content-Type: application/json, with a body or not")
+
 /** Runs [block] and answers its value as JSON, or the error it threw with its status. */
 private suspend inline fun <reified T> ApplicationCall.answer(block: () -> T) {
     val (status, text) = try {
@@ -156,6 +167,8 @@ private suspend inline fun <reified T> ApplicationCall.answer(block: () -> T) {
         HttpStatusCode.BadRequest to errorBody(e.message)
     } catch (e: Unauthenticated) {
         HttpStatusCode.Unauthorized to errorBody(e.message)
+    } catch (e: NotJson) {
+        HttpStatusCode.UnsupportedMediaType to errorBody(e.message)
     } catch (e: NoSuchElementException) {
         HttpStatusCode.NotFound to errorBody(e.message)
     } catch (e: IllegalArgumentException) {
@@ -173,9 +186,21 @@ private suspend fun ApplicationCall.action(
     actor: (ApplicationCall) -> String?,
     block: suspend (Uuid, String) -> SagaRecord,
 ) = answer {
+    // First, before anything is read: a request another site's page can send is never JSON (see the top).
+    if (!sentAsJson()) throw NotJson()
     val who = actor(this) ?: throw Unauthenticated()
     val id = sagaId()
     block(id, who).toView(engine, engine.stepsOf(id))
+}
+
+/** Whether the request says its body is JSON, `application/json` (with a charset or not). */
+private fun ApplicationCall.sentAsJson(): Boolean {
+    val header = request.headers[HttpHeaders.ContentType] ?: return false
+    return try {
+        ContentType.parse(header).match(ContentType.Application.Json)
+    } catch (_: BadContentTypeFormatException) {
+        false
+    }
 }
 
 /** The saga's steps, or null for a saga gone meanwhile, or of a type this engine does not know. */

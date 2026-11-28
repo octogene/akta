@@ -27,6 +27,7 @@ routing {
 
 - **Your application owns security.** The routes run inside whatever `authenticate` blocks you put them in. Without one, anyone who reaches them can retry or abort sagas.
 - **The operator comes from your login, never from the request.** `actor` returns who is calling, from the principal; it is recorded with every action in `saga_log`. When it returns `null`, the action answers `401` and changes nothing.
+- **Actions are JSON only, against forged requests.** Every action is sent with `Content-Type: application/json`, even one without a body, or it answers `415` and changes nothing. Another site's page can make an operator's browser post a form, or a `fetch` without CORS, and the browser adds the operator's cookies to it, but it cannot give it that content type without asking the API first (a CORS preflight), which fails unless your CORS settings allow that site. So a login by cookie, or any the browser adds by itself, cannot be used from elsewhere to retry or abort a saga. Keep CORS closed to other sites on these routes.
 - **Mount only the reads** where operators should look but not act: `sagaAdminRead` alone.
 - **It needs no `ContentNegotiation`.** It writes and reads its own JSON, so it works whatever your application installed.
 
@@ -109,6 +110,13 @@ Each action is the engine method of the same name: read [Stuck sagas](stuck-saga
 | `POST /{id}/mark-compensated` | none | `markCompensated` |
 | `POST /{id}/cancel` | `{"reason": "customer left"}` | `cancel` |
 
+Each is sent with `Content-Type: application/json`, with its body or none:
+
+```shell
+curl -X POST -H 'Content-Type: application/json' https://…/admin/sagas/$ID/retry
+curl -X POST -H 'Content-Type: application/json' -d '{"reason": "customer left"}' https://…/admin/sagas/$ID/cancel
+```
+
 `output` is the step's output as a **JSON value**: a string, a number or an object, as `KotlinxJsonSagaSerializer` stores it. The engine checks it against the step's type before saving it. Left out, `markDone` keeps the output already saved for the step (after `RECORD_FAILED`), or there is none. For a signal step, `output` is the signal's value, delivered by hand: the step's `onSignal` accepts or refuses it as it would a signal received, so a refused value compensates instead of marking the step done. Left out, the signal the saga already keeps is used. If your engine uses another `SagaSerializer`, call the engine directly for `markDone` and `abort` with an output.
 
 ## Errors
@@ -121,3 +129,4 @@ Every error is `{"error": "…"}`, with a sentence that says what was wrong.
 | `401` | `actor` returned `null` |
 | `404` | No saga with that id |
 | `409` | The engine refuses the action in the saga's current state (`markDone` on a saga that is not stuck, `cancel` on a finished one…), or the output does not fit the step's type. The message is the engine's. |
+| `415` | An action sent without `Content-Type: application/json` |
