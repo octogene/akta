@@ -1,0 +1,372 @@
+package dev.octogene.akta
+
+import dev.octogene.akta.memory.InMemorySagaRepository
+import dev.octogene.akta.memory.InMemorySagaTransactions
+import kotlinx.coroutines.runBlocking
+import kotlinx.serialization.Serializable
+import org.junit.jupiter.api.Test
+import kotlin.reflect.typeOf
+import kotlin.test.assertEquals
+import kotlin.test.assertFailsWith
+import kotlin.test.assertNull
+import kotlin.test.assertTrue
+import kotlin.time.Clock
+import kotlin.time.Duration.Companion.hours
+import kotlin.time.Duration.Companion.minutes
+import kotlin.time.Duration.Companion.seconds
+import kotlin.time.Instant
+import kotlin.uuid.ExperimentalUuidApi
+import kotlin.uuid.Uuid
+
+/** The DSL, and the typed data it declares: saga inputs and step outputs. */
+class SagaDslTest {
+
+    @Serializable
+    data class BookingRequest(val customerId: String, val start: String, val end: String)
+
+    @Serializable
+    data class Hold(val id: String, val warehouse: String)
+
+    /** Not @Serializable: the engine must refuse it at startup. */
+    data class Unserializable(val id: String)
+
+    private var now = Instant.parse("2026-11-19T10:00:00Z")
+    private val clock = object : Clock {
+        override fun now() = now
+    }
+    private val repository = InMemorySagaRepository()
+    private val serializer = KotlinxJsonSagaSerializer()
+
+    private fun engine(vararg definitions: SagaDefinition<*>, config: SagaConfig = SagaConfig()) =
+        SagaEngine(InMemorySagaTransactions(repository), repository, definitions.toList(), serializer, config, clock)
+
+    private fun SagaDefinition<Unit>.runFor(key: String): SagaRecord = runBlocking {
+        val engine = engine(this@runFor)
+        engine.run(engine.create(this@runFor, key), now + 10.seconds)
+    }
+
+    // ---- Building sagas ---------------------------------------------------------------------
+
+    @Test
+    fun `builds steps in order and passes outputs between them`() {
+        val calls = mutableListOf<String>()
+        val completed = mutableListOf<String>()
+        val definition = saga("ITEM_SETUP") {
+            val stock = step<String>("stock") {
+                execute { calls += "stock:$key"; "STK-1" }
+            }
+            step<String>("booking") {
+                execute { calls += "booking:${requireResult(stock)}"; "RES-1" }
+            }
+            onCompleted { completed += key }
+        }
+
+        val saga = definition.runFor("item-1")
+
+        assertEquals(SagaState.COMPLETED, saga.state)
+        assertEquals(listOf("stock:item-1", "booking:STK-1"), calls)
+        assertEquals(listOf("item-1"), completed)
+        assertEquals(listOf("stock", "booking"), definition.steps.map { it.name })
+        assertEquals(mapOf("stock" to "\"STK-1\"", "booking" to "\"RES-1\""), repository.results(saga.id))  // JSON
+    }
+
+    @Test
+    fun `a step without a type argument has no output`() {
+        val definition = saga("NOTIFY") {
+            step("notify") { execute { } }
+        }
+        val saga = definition.runFor("item-1")
+
+        assertEquals(SagaState.COMPLETED, saga.state)
+        assertEquals(mapOf("notify" to null), repository.results(saga.id))
+        assertNull(definition.steps.single().outputType)
+    }
+
+    @Test
+    fun `step of Unit and saga of Unit store nothing, like the forms without a type argument`() {
+        val definition = saga<Unit>("NOTIFY") {
+            step<Unit>("notify") { execute { } }
+        }
+        assertNull(definition.inputType)
+        assertNull(definition.steps.single().outputType)
+
+        val saga = definition.runFor("item-1")
+
+        assertEquals(SagaState.COMPLETED, saga.state)
+        assertNull(saga.input)
+        assertEquals(mapOf("notify" to null), repository.results(saga.id))
+    }
+
+    @Test
+    fun `a definition built by hand drops a Unit input, and refuses a step with a Unit output`() {
+        val noOutput = saga("T") { step("x") { execute { } } }.steps.single()
+        assertNull(SagaDefinition("T", typeOf<Unit>(), listOf(noOutput)).inputType)
+        assertEquals(typeOf<Unit?>(), SagaDefinition("T", typeOf<Unit?>(), listOf(noOutput)).inputType)
+
+        val unitOutput = object : SagaStep<Unit, Unit> by noOutput as SagaStep<Unit, Unit> {
+            override val outputType = typeOf<Unit>()
+        }
+        val error = assertFailsWith<IllegalArgumentException> { SagaDefinition("T", null, listOf(unitOutput)) }
+        assertTrue("declares Unit" in error.message!!, error.message)
+    }
+
+    @Test
+    fun `compensation passes over a step with nothing to undo, without calling it`() {
+        val undone = mutableListOf<String?>()
+        val failed = mutableListOf<String>()
+        val definition = saga("ITEM_SETUP") {
+            step("notify") { execute { } }                                    // no compensate: nothing to undo
+            step<String>("hold") {
+                execute { "H-1" }
+                compensate { own -> undone += own }
+            }
+            step("book") { execute { throw StepRejected("no slot") } }
+            onFailed { failed += key }
+        }
+        assertEquals(listOf(false, true, false), definition.steps.map { it.compensates })
+
+        val saga = definition.runFor("item-1")
+
+        assertEquals(SagaState.FAILED, saga.state)
+        assertEquals(listOf<String?>("H-1"), undone)
+        assertEquals(listOf("item-1"), failed)                               // reached FAILED through the skip
+        assertEquals(emptyMap(), repository.results(saga.id))                // every result marked compensated
+        val undo = repository.log.filter { it.event.startsWith("COMPENSATE") || it.event == SagaEvents.NOTHING_TO_UNDO }
+        assertEquals(listOf("COMPENSATE:Compensated" to "hold", SagaEvents.NOTHING_TO_UNDO to "notify"), undo.map { it.event to it.stepName })
+    }
+
+    @Test
+    fun `compensation receives the step's own output`() {
+        val released = mutableListOf<Hold?>()
+        val failed = mutableListOf<String>()
+        val definition = saga("ITEM_SETUP") {
+            step<Hold>("hold") {
+                execute { Hold("H-1", "north") }
+                compensate { own -> released += own }
+            }
+            step("booking") {
+                execute { throw StepRejected("not bookable") }
+            }
+            onFailed { failed += key }
+        }
+
+        val saga = definition.runFor("item-1")
+
+        assertEquals(SagaState.FAILED, saga.state)
+        assertEquals(listOf<Hold?>(Hold("H-1", "north")), released)
+        assertEquals(listOf("item-1"), failed)
+    }
+
+    @Test
+    fun `the input and the outputs reach every step, check, compensation and hook, typed`() {
+        val seen = mutableListOf<String>()
+        var confirmed: Pair<BookingRequest, Hold>? = null
+        var checks = 0
+        val definition = saga<BookingRequest>("BOOKING") {
+            val hold = step<Hold>("hold") {
+                execute { seen += "execute ${input.start}"; throw RuntimeException("read timeout") }   // unknown
+                checkByLookup { checks++; seen += "check ${input.start}"; listOf(Hold("H-7", "south")) }
+            }
+            step<String>("booking") {
+                execute { seen += "book ${input.customerId} at ${requireResult(hold).warehouse}"; "B-1" }
+            }
+            onCompleted { confirmed = input to requireResult(hold) }
+        }
+        val engine = engine(definition)
+        val request = BookingRequest("C-1", "2026-12-01", "2026-12-03")
+        val id = engine.create(definition, "item-1", request)
+
+        runBlocking { engine.run(id, now + 10.seconds) }
+        now += 2.minutes
+        runBlocking { engine.resumeDue() }
+
+        assertEquals(SagaState.COMPLETED, repository.find(id)!!.state)
+        assertEquals(listOf("execute 2026-12-01", "check 2026-12-01", "book C-1 at south"), seen)
+        assertEquals(request to Hold("H-7", "south"), confirmed)              // the check's output was stored
+        assertEquals(1, checks)
+    }
+
+    @Test
+    fun `saga_log records what logAs returns, never the value`() {
+        val definition = saga<BookingRequest>("BOOKING") {
+            step<Hold>("hold") {
+                execute { Hold("H-1", "warehouse with a customer name in it") }
+                logAs { it.id }
+            }
+            step<Hold>("silent") { execute { Hold("H-2", "secret") } }               // no logAs: nothing
+            step<String>("token") { execute { "tok-secret" } }                       // a String too: nothing
+            step<String>("ref") {
+                execute { "R-1" }
+                logAs { it }                                                        // an identifier, said so
+            }
+        }
+        val engine = engine(definition)
+        val id = engine.create(definition, "item-1", BookingRequest("C-1", "2026-12-01", "2026-12-03"))
+        runBlocking { engine.run(id, now + 10.seconds) }
+
+        val details = repository.log.filter { it.event == "EXECUTE:Done" }.map { it.stepName to it.detail }
+        assertEquals(listOf("hold" to "ref=H-1", "silent" to null, "token" to null, "ref" to "ref=R-1"), details)
+        val everything = repository.log.joinToString { "${it.detail}" }
+        assertTrue("C-1" !in everything && "secret" !in everything && "warehouse" !in everything, everything)
+    }
+
+    @OptIn(ExperimentalUuidApi::class)
+    @Test
+    fun `checkByLookup cannot tell when several matches exist`() {
+        val step = saga("T") {
+            step<String>("stock") {
+                execute { "x" }
+                checkByLookup { listOf("STK-1", "STK-2") }
+            }
+        }.steps.single()
+        val ctx = SagaContext(Uuid.generateV7(), "item-1", Unit, emptyMap())
+        assertEquals(CheckResult.CannotTell, runBlocking { step.check(ctx) })
+    }
+
+    @Test
+    fun `a step without execute is refused`() {
+        assertFailsWith<IllegalArgumentException> {
+            saga("T") { step<String>("stock") { checkByLookup { emptyList() } } }
+        }
+    }
+
+    @Test
+    fun `duplicate step names are refused`() {
+        assertFailsWith<IllegalArgumentException> {
+            saga("T") {
+                step("stock") { execute { } }
+                step("stock") { execute { } }
+            }
+        }
+    }
+
+    // ---- The engine and the data ------------------------------------------------------------
+
+    @Test
+    fun `a type that cannot be serialized is refused when the engine is built`() {
+        val definition = saga("T") { step<Unserializable>("stock") { execute { Unserializable("x") } } }
+        val error = assertFailsWith<IllegalArgumentException> { engine(definition) }
+        assertTrue("step stock" in error.message!!, error.message)
+    }
+
+    @Test
+    fun `an input over the size limit is refused by create, and nothing is written`() {
+        val definition = saga<BookingRequest>("BOOKING") { step("x") { execute { } } }
+        val engine = engine(definition, config = SagaConfig(maxDataBytes = 50))
+
+        assertFailsWith<IllegalArgumentException> {
+            engine.create(definition, "item-1", BookingRequest("C-1", "2026-12-01", "a".repeat(100)))
+        }
+        assertTrue(repository.log.isEmpty())
+    }
+
+    @Test
+    fun `an output that cannot be stored makes the step stuck without calling again`() {
+        var calls = 0
+        val definition = saga("T") {
+            step<String>("stock") { execute { calls++; "x".repeat(100) } }
+        }
+        val engine = engine(definition, config = SagaConfig(maxDataBytes = 50))
+        val saga = runBlocking { engine.run(engine.create(definition, "item-1"), now + 10.seconds) }
+
+        assertEquals(StepStatus.STUCK, saga.stepStatus)
+        assertTrue(saga.lastError!!.startsWith("The call was made, but its output could not be stored"))
+        assertTrue("xxxx" !in saga.lastError)                                // the value is not in the error
+        now += 1.minutes
+        runBlocking { engine.resumeDue() }
+        assertEquals(1, calls)
+    }
+
+    @Test
+    @OptIn(ExperimentalUuidApi::class)
+    fun `data that cannot be read makes no call, and the saga is postponed`() {
+        var calls = 0
+        val definition = saga<BookingRequest>("BOOKING") { step("x") { execute { calls++ } } }
+        val engine = engine(definition)
+        // A saga written by "another version": its input cannot be read as a BookingRequest.
+        val id = Uuid.generateV7()
+        repository.insert(
+            SagaRecord(
+                id = id, type = "BOOKING", key = "item-1", state = SagaState.RUNNING, stepIndex = 0,
+                stepStatus = StepStatus.READY, attempts = 0, nextAttemptAt = now, lockedUntil = null, lastError = null,
+                traceparent = null, createdAt = now, input = """{"customerId": 42""",
+            ),
+            now,
+        )
+
+        val result = runBlocking { engine.resumeDue() }
+
+        assertTrue(result.failures.getValue(id) is SagaDataException)
+        assertEquals(0, calls)
+        assertEquals(StepStatus.READY, repository.find(id)!!.stepStatus)
+        assertEquals(1, repository.log.count { it.event == SagaEvents.RESUME_FAILED })
+    }
+
+    @Test
+    fun `markDone checks the output against the step's type`() {
+        val definition = saga("T") {
+            val hold = step<Hold>("hold") { execute { throw RuntimeException("timeout") } }   // no check: stuck
+            step<String>("next") { execute { requireResult(hold).id } }
+        }
+        val engine = engine(definition)
+        val id = engine.create(definition, "item-1")
+        runBlocking { engine.run(id, now + 10.seconds) }
+        now += 2.minutes
+        runBlocking { engine.resumeDue() }
+        assertEquals(StepStatus.STUCK, repository.find(id)!!.stepStatus)
+
+        assertFailsWith<IllegalArgumentException> { runBlocking { engine.markDone(id, """{"id":"H-1"}""", "alice") } }
+        assertFailsWith<IllegalArgumentException> { runBlocking { engine.markDone(id, null, "alice") } }
+        val done = runBlocking { engine.markDone(id, """{"id":"H-1","warehouse":"north"}""", "alice") }
+
+        assertEquals(SagaState.COMPLETED, done.state)
+        assertEquals("\"H-1\"", repository.results(id)["next"])              // the next step read it, typed
+    }
+
+    @Test
+    fun `after a record failure the output is kept, and markDone continues with it`() {
+        val definition = saga("T") { step<Hold>("hold") { execute { Hold("H-1", "north") } } }
+        val store = RefusingLog(repository, "EXECUTE:Done")
+        val engine = SagaEngine(InMemorySagaTransactions(repository), store, listOf(definition), KotlinxJsonSagaSerializer(), SagaConfig(), clock)
+        val saga = runBlocking { engine.run(engine.create(definition, "item-1"), now + 10.seconds) }
+        assertEquals(StepStatus.STUCK, saga.stepStatus)
+        assertTrue("H-1" !in saga.lastError!!)                                 // not in the error text
+
+        store.refusing = false
+        val done = runBlocking { engine.markDone(saga.id, output = null, actor = "alice") }
+        assertEquals(SagaState.COMPLETED, done.state)
+        assertEquals("""{"id":"H-1","warehouse":"north"}""", repository.results(saga.id)["hold"])
+    }
+
+    @Test
+    fun `a block declared twice is refused, instead of silently replacing the first`() {
+        fun refused(block: StepBuilder<Unit, String>.() -> Unit) =
+            assertFailsWith<IllegalStateException> { saga("T") { step<String>("s") { execute { "x" }; block() } } }.message!!
+        assertTrue(refused { execute { "y" } }.contains("execute already declared for step 's'"))
+        assertTrue(refused { compensate { }; compensate { } }.contains("compensate"))
+        assertTrue(refused { check { CheckResult.NotDone }; checkByLookup { emptyList() } }.contains("check"))
+        assertTrue(refused { logAs { it }; logAs { null } }.contains("logAs"))
+        assertTrue(refused { idempotent(1.hours); idempotent(2.hours) }.contains("idempotent"))
+        assertFailsWith<IllegalStateException> {
+            saga("T") { awaitSignal<String>("w", "payment", 1.hours) { onSignal { }; onSignal { } } }
+        }
+        assertFailsWith<IllegalStateException> { saga("T") { step("s") { execute { } }; onCompleted { }; onCompleted { } } }
+        assertFailsWith<IllegalStateException> { saga("T") { step("s") { execute { } }; onFailed { }; onFailed { } } }
+    }
+
+    @Test
+    fun `blank step names, signal names and keys are refused`() {
+        assertFailsWith<IllegalArgumentException> { saga("T") { step(" ") { execute { } } } }
+        assertFailsWith<IllegalArgumentException> { saga("T") { awaitSignal<String>("w", signal = "", timeout = 1.hours) } }
+        val definition = saga("T") { step("s") { execute { } } }
+        assertFailsWith<IllegalArgumentException> { engine(definition).create(definition, "  ") }
+    }
+
+    @Test
+    fun `two refs of the same step are equal`() {
+        lateinit var first: StepRef<String>
+        val definition = saga("T") { first = step<String>("s") { execute { "x" } } }
+        assertEquals<StepRef<*>>(first, definition.steps.single().ref)
+        assertEquals(setOf<StepRef<*>>(StepRef<String>("s")), setOf(first, StepRef<String>("s")))
+    }
+}
