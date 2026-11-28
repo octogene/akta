@@ -11,6 +11,8 @@ hikaricp = "6.3.0"
 ktor = "3.6.1"
 ktlint-cli = "1.8.0"
 ktlint-plugin = "14.2.0"
+jmh = "1.37"
+jmh-plugin = "0.7.3"
 
 [libraries]
 kotlinx-coroutines-core = { module = "org.jetbrains.kotlinx:kotlinx-coroutines-core", version.ref = "coroutines" }
@@ -33,3 +35,4 @@ ktor-server-cio = { module = "io.ktor:ktor-server-cio", version.ref = "ktor" }
 kotlin-jvm = { id = "org.jetbrains.kotlin.jvm", version.ref = "kotlin" }
 kotlin-serialization = { id = "org.jetbrains.kotlin.plugin.serialization", version.ref = "kotlin" }
 ktlint = { id = "org.jlleitschuh.gradle.ktlint", version.ref = "ktlint-plugin" }
+jmh = { id = "me.champeau.jmh", version.ref = "jmh-plugin" }
