@@ -36,13 +36,20 @@ import java.util.concurrent.atomic.AtomicLong
  * [durable] true keeps PostgreSQL's real commit cost (fsync, synchronous_commit), which dominates on most
  * disks; false leaves the engine's statements and round trips. The tables are emptied before each iteration,
  * so that their growth does not drift the numbers.
+ *
+ * Limits, to read the numbers right: they compare two versions on the same machine, they do not say what
+ * production can take.
+ * - PostgreSQL runs in Docker on the same machine, and shares its CPUs with the benchmark.
+ * - With fsync on, the commit cost is that of this machine's disk.
+ * - A closed loop: each thread starts a saga when its previous one has ended, so a slow saga delays the next
+ *   instead of piling requests up. The tail latency is lower than under requests that arrive on their own.
  */
 @State(Scope.Benchmark)
 @BenchmarkMode(Mode.SampleTime)
 @OutputTimeUnit(TimeUnit.MILLISECONDS)
-@Fork(1)
+@Fork(3)
 @Warmup(iterations = 3, time = 3)
-@Measurement(iterations = 5, time = 3)
+@Measurement(iterations = 5, time = 2)
 open class PostgresSagaBenchmark {
     @Param("3")
     var steps: Int = 0
@@ -77,6 +84,7 @@ open class PostgresSagaBenchmark {
         dataSource = HikariDataSource(
             HikariConfig().apply {
                 jdbcUrl = container.jdbcUrl
+                driverClassName = "org.postgresql.Driver"   // the JMH jar may not keep the driver's META-INF/services entry
                 username = container.username
                 password = container.password
                 maximumPoolSize = POOL_SIZE

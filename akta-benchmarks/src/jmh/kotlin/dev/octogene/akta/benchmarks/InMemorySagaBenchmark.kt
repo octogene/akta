@@ -3,8 +3,6 @@ package dev.octogene.akta.benchmarks
 import dev.octogene.akta.SagaDefinition
 import dev.octogene.akta.SagaEngine
 import dev.octogene.akta.SagaRecord
-import dev.octogene.akta.SagaTransactions
-import dev.octogene.akta.memory.InMemorySagaRepository
 import kotlinx.coroutines.runBlocking
 import org.openjdk.jmh.annotations.Benchmark
 import org.openjdk.jmh.annotations.BenchmarkMode
@@ -19,22 +17,25 @@ import org.openjdk.jmh.annotations.Setup
 import org.openjdk.jmh.annotations.State
 import org.openjdk.jmh.annotations.Warmup
 import java.util.concurrent.TimeUnit
-import kotlin.time.Instant
 
 /**
- * The engine's own cost, without a database: the state machine, serialization, the log entries and the
- * listener-free store, for one saga created and run to its end. Single-threaded: the in-memory store is.
+ * The engine's own cost, without a database: the state machine, serialization and the log entries, for
+ * one saga created and run to its end. The store is [BenchmarkRepository], whose operations are hash map
+ * accesses, so what is measured is the engine. Single-threaded, like that store.
  *
- * The in-memory store is a test tool, with linear scans: so that it does not dominate, its transactions
- * run without the snapshot taken for rollback (no step fails unexpectedly here), and it is emptied
- * every [PURGE_EVERY] sagas. That purge is measured, amortized over those sagas.
+ * Each call pays for a `runBlocking`, which a handler already running in a coroutine does not:
+ * [BaselineBenchmark] measures it, to subtract.
+ *
+ * Read the numbers as a comparison between two versions on the same machine, not as what an application
+ * gets: here there is one saga type, with trivial steps and no listener, so the JIT specializes every
+ * call site, which it cannot do in an application with many saga types.
  */
 @State(Scope.Thread)
 @BenchmarkMode(Mode.AverageTime)
 @OutputTimeUnit(TimeUnit.MICROSECONDS)
-@Fork(1, jvmArgsAppend = ["-Xmx1g"])
-@Warmup(iterations = 3, time = 2)
-@Measurement(iterations = 5, time = 2)
+@Fork(3, jvmArgsAppend = ["-Xmx1g"])
+@Warmup(iterations = 5, time = 1)
+@Measurement(iterations = 5, time = 1)
 open class InMemorySagaBenchmark {
     @Param("1", "3", "10")
     var steps: Int = 0
@@ -47,8 +48,6 @@ open class InMemorySagaBenchmark {
 
     private lateinit var definition: SagaDefinition<Payload>
     private lateinit var input: Payload
-    private lateinit var repository: InMemorySagaRepository
-    private lateinit var transactions: SagaTransactions
     private lateinit var engine: SagaEngine
     private var sagas = 0L
 
@@ -56,24 +55,10 @@ open class InMemorySagaBenchmark {
     fun setup() {
         definition = benchmarkSaga(steps, outcome)
         input = payload(dataBytes)
-        repository = InMemorySagaRepository()
-        transactions = DirectTransactions
-        engine = benchmarkEngine(transactions, repository, definition, dataBytes)
+        engine = benchmarkEngine(DirectTransactions, BenchmarkRepository(), definition, dataBytes)
         createAndRun().expect(outcome)
     }
 
     @Benchmark
-    fun createAndRun(): SagaRecord {
-        if (++sagas % PURGE_EVERY == 0L) repository.purgeFinished(Instant.DISTANT_FUTURE, Int.MAX_VALUE)
-        return runBlocking { engine.createAndRun(transactions, definition, "saga-$sagas", input) }
-    }
-
-    /** No rollback: the in-memory store's snapshot copies everything it holds. */
-    private object DirectTransactions : SagaTransactions {
-        override suspend fun <T> inTransaction(block: () -> T): T = block()
-    }
-
-    private companion object {
-        const val PURGE_EVERY = 64
-    }
+    fun createAndRun(): SagaRecord = runBlocking { engine.createAndRun(DirectTransactions, definition, "saga-${++sagas}", input) }
 }
