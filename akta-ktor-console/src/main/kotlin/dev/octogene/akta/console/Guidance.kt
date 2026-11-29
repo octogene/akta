@@ -69,6 +69,22 @@ internal val ManualAction.label: String
         ManualAction.CANCEL -> "Cancel"
     }
 
+/**
+ * Whether [action] may call a step that was applied, and apply it twice: a retry of a step whose outcome is not
+ * known (the check cannot tell, or it could not be recorded) or was a success not recorded. The console outlines it
+ * as it does the actions that give up, and [consequence] says why.
+ */
+internal fun mayApplyTwice(action: ManualAction, saga: SagaRecord, steps: List<SagaStepProgress>?): Boolean {
+    if (action != ManualAction.RETRY || saga.state != SagaState.RUNNING) return false
+    val signal = steps?.firstOrNull { it.progress == StepProgress.CURRENT }?.output?.signal
+    return when (saga.stuckReason) {
+        StuckReason.CANNOT_TELL, StuckReason.CHECK_FAILING -> signal == null
+        // A refusal kept: nothing was applied. A signal kept: retry is what uses it.
+        StuckReason.RECORD_FAILED -> saga.failureReason == null && signal == null
+        else -> false
+    }
+}
+
 /** What [action] does to [saga], said before it is done: the line under its button, and its confirmation. */
 internal fun consequence(action: ManualAction, saga: SagaRecord, steps: List<SagaStepProgress>?): String {
     val currentStep = steps?.firstOrNull { it.progress == StepProgress.CURRENT }
@@ -78,12 +94,19 @@ internal fun consequence(action: ManualAction, saga: SagaRecord, steps: List<Sag
     val done = steps.orEmpty().filter { it.progress == StepProgress.DONE }.map { it.name }.reversed()
     fun undoes(vararg first: String) = (first.toList() + done).let { if (it.isEmpty()) "nothing to undo" else "undoes ${it.joinToString(", ")}" }
     val unknown = saga.stuckReason == StuckReason.CANNOT_TELL || saga.stuckReason == StuckReason.CHECK_FAILING
+    val recordFailed = saga.stuckReason == StuckReason.RECORD_FAILED && saga.state == SagaState.RUNNING
     return when (action) {
         ManualAction.RETRY -> when {
             saga.state == SagaState.FINISHING -> "Runs the hook again, alone."
             saga.state == SagaState.COMPENSATING -> "Runs the undo of '$current' again."
+            // The step succeeded, only its outcome was not recorded: calling it again may apply it twice.
+            recordFailed && currentStep?.output?.saved == true ->
+                "Calls '$current' again, though it SUCCEEDED (its output is saved): it may be applied twice, unless its " +
+                    "service recognises the key it was sent. Mark done continues with the saved output instead."
+            recordFailed && saga.failureReason != null -> "Calls '$current' again: it was refused, nothing was applied."
             signal != null -> "Waits for the '$signal' signal again, until the step's timeout: one received meanwhile is used at once."
-            unknown -> "Calls '$current' again WITHOUT checking: only if you confirmed it was not applied."
+            // Nothing known of what the call did: the same as an outcome the check cannot tell.
+            unknown || recordFailed -> "Calls '$current' again WITHOUT checking: only if you confirmed it was not applied."
             else -> "Runs '$current' again, as it was (replayed with its key if it has one)."
         }
         ManualAction.RETRY_WITH_NEW_KEY -> "Calls '$current' with a fresh key, as a new request: only if you confirmed it was not applied."

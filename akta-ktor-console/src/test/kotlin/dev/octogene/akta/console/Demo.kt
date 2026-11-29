@@ -5,6 +5,7 @@ import dev.octogene.akta.KotlinxJsonSagaSerializer
 import dev.octogene.akta.SagaConfig
 import dev.octogene.akta.SagaDefinition
 import dev.octogene.akta.SagaEngine
+import dev.octogene.akta.SagaRepository
 import dev.octogene.akta.StepNotSent
 import dev.octogene.akta.StepRejected
 import dev.octogene.akta.memory.InMemorySagaRepository
@@ -22,12 +23,15 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import java.io.IOException
+import java.sql.SQLTransientConnectionException
 import java.util.concurrent.ConcurrentHashMap
 import kotlin.time.Clock
 import kotlin.time.Duration
 import kotlin.time.Duration.Companion.hours
 import kotlin.time.Duration.Companion.minutes
 import kotlin.time.Duration.Companion.seconds
+import kotlin.time.Instant
+import kotlin.uuid.Uuid
 
 /*
  * A console to look at: an in-memory engine with sagas in every state an operator meets. Each external system fails
@@ -88,6 +92,29 @@ private val onboarding = saga("ONBOARDING") {
     step("notify-crm") { execute { } }
 }
 
+/** A ledger entry posted, then the database lost while recording it: see [DatabaseOutage]. */
+private val ledger = saga("LEDGER") {
+    step<String>("post-entry") { execute { "LED-90412" }; compensate { }; logAs { it } }
+    step("notify-accounting") { execute { } }
+}
+
+/**
+ * The store, with the database lost for a moment: the first two writes of the ledger's entry fail, as with a pool that
+ * cannot get a connection. The engine records an outcome in up to three transactions (with the next claim, alone, then
+ * the saga stopped): the third gets through, and the saga stops on RECORD_FAILED, the entry's output kept.
+ */
+private class DatabaseOutage(private val store: SagaRepository) : SagaRepository by store {
+    private var failures = 0
+
+    override fun saveResult(sagaId: Uuid, stepIndex: Int, stepName: String, output: String?, now: Instant) {
+        if (stepName == "post-entry" && failures < 2) {
+            failures++
+            throw SQLTransientConnectionException("HikariPool-1 - Connection is not available, request timed out after 30000ms")
+        }
+        store.saveResult(sagaId, stepIndex, stepName, output, now)
+    }
+}
+
 private val approval = saga("APPROVAL") {
     step<String>("request") { execute { "REQ-7" }; compensate { }; logAs { it } }
     // Two minutes: NO_SIGNAL two minutes after the start, and a retry leaves time to try mark done ("yes", or not).
@@ -139,15 +166,16 @@ private val shipment = saga("SHIPMENT") {
 public fun main() {
     val repository = InMemorySagaRepository()
     val transactions = InMemorySagaTransactions(repository)
-    val definitions = listOf(reservation, onboarding, itemSetup, booking, approval, export, invoice, subscription, payout, shipment)
+    val definitions = listOf(reservation, onboarding, ledger, itemSetup, booking, approval, export, invoice, subscription, payout, shipment)
     val config = SagaConfig(maxAttempts = 1, settleDelay = Duration.ZERO, checkRetryDelay = 5.seconds)
-    val engine = SagaEngine(transactions, repository, definitions, KotlinxJsonSagaSerializer(), config)
+    val engine = SagaEngine(transactions, DatabaseOutage(repository), definitions, KotlinxJsonSagaSerializer(), config)
 
     fun start(definition: SagaDefinition<Unit>, key: String, on: SagaEngine = engine) = runBlocking {
         val id = transactions.inTransaction { on.create(definition, key) }
         on.run(id, Clock.System.now() + 5.seconds)
     }
     start(reservation, "order:3034")                                         // CANNOT_TELL
+    start(ledger, "ledger:2026-11-29")                                        // RECORD_FAILED, the database lost
     start(onboarding, "customer:5120")                                       // TOO_MANY_ATTEMPTS on step 7 of 10
     start(itemSetup, "item:3034257BF7194E4000001A85")                         // TOO_MANY_ATTEMPTS
     start(itemSetup, "item:3034257BF7194E4000001A86")                         // TOO_MANY_ATTEMPTS
