@@ -70,6 +70,24 @@ private val booking = saga("BOOKING") {
     step("charge") { execute { throw StepRejected("card declined") } }
 }
 
+/** A long saga: ten steps, stuck on the seventh, to see how the console shows many steps. */
+private val onboarding = saga("ONBOARDING") {
+    step<String>("verify-identity") { execute { "KYC-301" }; compensate { }; logAs { it } }
+    step<String>("screen-sanctions") { execute { "SCR-88" }; logAs { it } }
+    step<String>("create-customer") { execute { "CUS-5120" }; compensate { }; logAs { it } }
+    step<String>("open-account") { execute { "ACC-7781" }; compensate { }; logAs { it } }
+    step<String>("issue-iban") { execute { "FR76-3000-6000" }; compensate { }; logAs { it } }
+    step<String>("order-card") { execute { "CRD-4410" }; compensate { }; logAs { it } }
+    step<String>("set-card-limits") {
+        execute { if (firstTime("cards", key)) throw StepNotSent("card platform: 504 Gateway Timeout") else "LIM-2" }
+        compensate { }
+        logAs { it }
+    }
+    step<String>("enroll-3ds") { execute { "3DS-19" }; compensate { }; logAs { it } }
+    step("send-welcome-email") { execute { } }
+    step("notify-crm") { execute { } }
+}
+
 private val approval = saga("APPROVAL") {
     step<String>("request") { execute { "REQ-7" }; compensate { }; logAs { it } }
     // Two minutes: NO_SIGNAL two minutes after the start, and a retry leaves time to try mark done ("yes", or not).
@@ -121,7 +139,7 @@ private val shipment = saga("SHIPMENT") {
 public fun main() {
     val repository = InMemorySagaRepository()
     val transactions = InMemorySagaTransactions(repository)
-    val definitions = listOf(reservation, itemSetup, booking, approval, export, invoice, subscription, payout, shipment)
+    val definitions = listOf(reservation, onboarding, itemSetup, booking, approval, export, invoice, subscription, payout, shipment)
     val config = SagaConfig(maxAttempts = 1, settleDelay = Duration.ZERO, checkRetryDelay = 5.seconds)
     val engine = SagaEngine(transactions, repository, definitions, KotlinxJsonSagaSerializer(), config)
 
@@ -130,6 +148,7 @@ public fun main() {
         on.run(id, Clock.System.now() + 5.seconds)
     }
     start(reservation, "order:3034")                                         // CANNOT_TELL
+    start(onboarding, "customer:5120")                                       // TOO_MANY_ATTEMPTS on step 7 of 10
     start(itemSetup, "item:3034257BF7194E4000001A85")                         // TOO_MANY_ATTEMPTS
     start(itemSetup, "item:3034257BF7194E4000001A86")                         // TOO_MANY_ATTEMPTS
     start(booking, "booking:77")                                              // a compensation stuck

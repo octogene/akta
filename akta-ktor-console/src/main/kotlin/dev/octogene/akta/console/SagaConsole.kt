@@ -88,7 +88,7 @@ public fun Route.sagaConsole(engine: SagaEngine, actor: ((ApplicationCall) -> St
     val overview: suspend io.ktor.server.routing.RoutingContext.() -> Unit = {
         val base = call.base(depth = 0)
         val (counts, age) = stats.get()
-        call.html(page(base, "Sagas") { overview(base, counts, age, now()) })
+        call.html(page(base, "Sagas", Section.SAGAS) { overview(base, counts, age, now()) })
     }
     get(overview)
     get("/", overview)
@@ -97,7 +97,7 @@ public fun Route.sagaConsole(engine: SagaEngine, actor: ((ApplicationCall) -> St
         val after = call.request.queryParameters["after"]?.let { parseCursor(it) ?: return@get call.badRequest(base, "Not a page cursor: $it") }
         val sagas = engine.findStuck(QUEUE_PAGE, after = after)
         val next = sagas.takeIf { it.size == QUEUE_PAGE }?.last()?.let { "${it.stuckAt}_${it.id}" }
-        call.html(page(base, "Stuck sagas") { queue(base, sagas, next, now()) })
+        call.html(page(base, "Stuck sagas", Section.STUCK) { queue(base, sagas, next, now()) })
     }
     get("search") {
         val base = call.base(depth = 1)
@@ -206,6 +206,15 @@ private suspend fun ApplicationCall.notFound(base: String, id: Uuid) =
     html(page(base, "Not found") { problem("Not found", "No saga $id: it may have been purged.") }, HttpStatusCode.NotFound)
 
 private class Asset(val bytes: ByteArray, val type: ContentType, val cache: String)
+
+/**
+ * The stylesheet's address, with a hash of its content: a new version of the console is a new address, never the
+ * last one's copy from a browser's cache. The route ignores the query.
+ */
+internal val CSS_HREF: String by lazy {
+    val crc = java.util.zip.CRC32().apply { update(ASSETS.getValue("console.css").bytes) }
+    "console.css?v=${crc.value.toString(16)}"
+}
 
 private val ASSETS: Map<String, Asset> by lazy {
     fun read(name: String) = checkNotNull(Asset::class.java.getResourceAsStream("/dev/octogene/akta/console/$name")) { "Missing $name" }
