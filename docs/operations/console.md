@@ -45,7 +45,7 @@ After an action, the saga's block is redrawn in place with its new state, and a 
 
 ## Security
 
-- **Strict Content-Security-Policy.** Every page is sent with a policy that allows scripts and styles only from the console itself, no inline code, no `eval`, and no framing (`frame-ancestors 'none'`). htmx is configured to match: it injects no style and evaluates nothing.
+- **Strict Content-Security-Policy.** Every page is sent with a policy that allows scripts and styles only from the console itself, no inline code, no `eval`, and no framing (`frame-ancestors 'none'`). htmx is configured to match: it injects no stylesheet, and the console uses none of the htmx features that evaluate code (`hx-on`, `js:`).
 - **Protection against cross-site requests.** An action is accepted only when htmx sends it, because htmx adds an `HX-Request` header that a form on another site cannot set. A form posted from elsewhere answers `403`. Combine this with your authentication's own protection, such as `SameSite` cookies.
 - **Everything is escaped.** The pages are built with kotlinx.html, which escapes every text and attribute. An error message holding markup is shown as text.
 - **No personal data.** A saga's input and its step outputs are never shown, only what the history already shows: the references `logAs` returns, errors and reasons.

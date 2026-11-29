@@ -135,6 +135,9 @@ class SagaConsoleTest {
         assertTrue("kept failing" in text && "Fix the cause, then retry" in text, text)              // the guidance
         assertTrue("""hx-post="/admin/console/saga/$id/retry"""" in text, text)
         assertTrue("""hx-post="/admin/console/saga/$id/mark-done"""" in text, text)
+        // htmx 4's names: hx-disabled-elt would be ignored, and an answer in error would replace the saga.
+        assertTrue("""hx-disable="find button"""" in text && "hx-disabled-elt" !in text, text)
+        assertTrue("&quot;noSwap&quot;:[204,304,&quot;4xx&quot;,&quot;5xx&quot;]" in text, text)
         // mark-done needs hold's String output: required, and asked for.
         assertTrue("Output, as JSON (String)" in text && """name="output" required="required"""" in text, text)
         // Refused ones are listed with why, not offered.
