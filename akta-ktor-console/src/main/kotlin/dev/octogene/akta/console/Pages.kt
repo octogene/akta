@@ -73,7 +73,7 @@ import kotlin.time.Instant
  * No inline style either: the Content-Security-Policy forbids it, so every look is a class of console.css.
  */
 
-internal const val HTMX = "htmx-2.0.11.min.js"
+internal const val HTMX = "htmx-4.0.2.min.js"
 
 /**
  * The docs' logo (Material Design Icons' transit-connection-variant, Apache 2.0): a constant, so written as is. An
@@ -110,8 +110,10 @@ internal fun page(base: String, title: String, section: Section? = null, content
     head {
         meta(charset = "utf-8")
         meta(name = "viewport", content = "width=device-width, initial-scale=1")
-        // No inline style or script, and nothing evaluated: the Content-Security-Policy allows neither.
-        meta(name = "htmx-config", content = """{"includeIndicatorStyles":false,"allowEval":false,"allowScriptTags":false}""")
+        // No indicator stylesheet: the console has its own. htmx 4 evaluates code only for hx-on and js: attributes,
+        // which the console does not use, and the Content-Security-Policy forbids anyway. An answer in error (a 403,
+        // a 404) is not swapped in place of the saga, as in htmx 2: htmx 4 swaps every answer by default.
+        meta(name = "htmx-config", content = """{"includeIndicatorCSS":false,"noSwap":[204,304,"4xx","5xx"]}""")
         title { +"$title · akta" }
         link(rel = "stylesheet", href = "$base/assets/$CSS_HREF")
         script(src = "$base/assets/$HTMX") { defer = true }
@@ -483,7 +485,7 @@ private fun FlowContent.actions(base: String, panel: SagaPanel, now: Instant) {
                     attributes["hx-target"] = "#saga"
                     attributes["hx-swap"] = "outerHTML"
                     attributes["hx-confirm"] = "${action.label}: $consequence"
-                    attributes["hx-disabled-elt"] = "find button"
+                    attributes["hx-disable"] = "find button"
                     val risky = action.undoes || mayApplyTwice(action, saga, panel.steps)
                     button(type = ButtonType.submit, classes = "button ${if (risky) "danger" else "primary"}") { +action.label }
                     p(classes = "consequence") { +consequence }
