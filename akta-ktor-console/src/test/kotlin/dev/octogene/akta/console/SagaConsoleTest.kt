@@ -4,9 +4,11 @@ import dev.octogene.akta.KotlinxJsonSagaSerializer
 import dev.octogene.akta.SagaConfig
 import dev.octogene.akta.SagaEngine
 import dev.octogene.akta.SagaLogEntry
+import dev.octogene.akta.SagaRepository
 import dev.octogene.akta.SagaState
 import dev.octogene.akta.StepNotSent
 import dev.octogene.akta.StepRejected
+import dev.octogene.akta.StuckReason
 import dev.octogene.akta.memory.InMemorySagaRepository
 import dev.octogene.akta.memory.InMemorySagaTransactions
 import dev.octogene.akta.saga
@@ -28,12 +30,14 @@ import io.ktor.server.testing.testApplication
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.runBlocking
 import org.junit.jupiter.api.Test
+import java.sql.SQLTransientConnectionException
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
 import kotlin.test.assertTrue
 import kotlin.time.Clock
 import kotlin.time.Duration.Companion.milliseconds
 import kotlin.time.Duration.Companion.seconds
+import kotlin.time.Instant
 import kotlin.uuid.ExperimentalUuidApi
 import kotlin.uuid.Uuid
 
@@ -136,6 +140,46 @@ class SagaConsoleTest {
         // Refused ones are listed with why, not offered.
         assertFalse("""hx-post="/admin/console/saga/$id/retry-new-key"""" in text, text)
         assertTrue("sends no idempotency key" in text, text)
+    }
+
+    @Test
+    fun `retry warns, and is outlined, when the step may have been applied`() {
+        // The ledger's entry posted, then its outcome not recorded: the first two writes of its output fail, the third
+        // (the saga stopped) gets through. RECORD_FAILED, the output saved.
+        val ledger = saga("LEDGER") {
+            step<String>("post-entry") { execute { "LED-1" }; compensate { } }
+            step("notify") { execute { } }
+        }
+        var failures = 0
+        val outage = object : SagaRepository by repository {
+            override fun saveResult(sagaId: Uuid, stepIndex: Int, stepName: String, output: String?, now: Instant) {
+                if (failures++ < 2) throw SQLTransientConnectionException("no connection")
+                repository.saveResult(sagaId, stepIndex, stepName, output, now)
+            }
+        }
+        val engine = SagaEngine(InMemorySagaTransactions(repository), outage, listOf(ledger), KotlinxJsonSagaSerializer(), SagaConfig(maxAttempts = 1))
+        val id = runBlocking {
+            val id = InMemorySagaTransactions(repository).inTransaction { engine.create(ledger, "ledger-1") }
+            engine.run(id, Clock.System.now() + 10.seconds)
+            id
+        }
+        assertEquals(StuckReason.RECORD_FAILED, runBlocking { engine.find(id) }!!.stuckReason)
+        fun retryForm(text: String) = text.substringAfter("""hx-post="/admin/console/saga/$id/retry"""").substringBefore("</form>")
+
+        testApplication {
+            routing { route("/admin/console") { sagaConsole(engine, actor = { "alice" }) } }
+            val text = client.get("/admin/console/saga/$id").bodyAsText()
+            val retry = retryForm(text)
+            assertTrue("though it SUCCEEDED (its output is saved): it may be applied twice" in retry, retry)
+            assertTrue("button danger" in retry, retry)
+            assertTrue("though it SUCCEEDED" in retry.substringAfter("hx-confirm=").substringBefore("hx-disabled-elt"), retry)
+        }
+        // A step that kept failing was never applied: its retry is the ordinary one.
+        console {
+            val stuckId = stuck("item-plain-retry")
+            val retry = page("/saga/$stuckId").substringAfter("""hx-post="/admin/console/saga/$stuckId/retry"""").substringBefore("</form>")
+            assertTrue("button primary" in retry && "Runs 'hold' again, as it was" in retry, retry)
+        }
     }
 
     @Test

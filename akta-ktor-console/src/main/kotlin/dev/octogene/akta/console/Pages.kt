@@ -484,7 +484,8 @@ private fun FlowContent.actions(base: String, panel: SagaPanel, now: Instant) {
                     attributes["hx-swap"] = "outerHTML"
                     attributes["hx-confirm"] = "${action.label}: $consequence"
                     attributes["hx-disabled-elt"] = "find button"
-                    button(type = ButtonType.submit, classes = "button ${if (action.undoes) "danger" else "primary"}") { +action.label }
+                    val risky = action.undoes || mayApplyTwice(action, saga, panel.steps)
+                    button(type = ButtonType.submit, classes = "button ${if (risky) "danger" else "primary"}") { +action.label }
                     p(classes = "consequence") { +consequence }
                     when (action) {
                         ManualAction.MARK_DONE -> outputField(output?.markDone, output?.type, output?.saved == true, output?.signalKept == true)
