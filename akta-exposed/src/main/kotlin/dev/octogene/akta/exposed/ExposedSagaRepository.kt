@@ -121,7 +121,9 @@ public class ExposedSagaRepository : SagaRepository {
     /**
      * ON CONFLICT DO NOTHING instead of catching the unique violation: in PostgreSQL an error aborts the
      * whole transaction, and this runs inside the caller's business transaction, which must stay usable
-     * after a [DuplicateSagaException] (e.g. to answer 409 and go on).
+     * after a [DuplicateSagaException] (e.g. to answer 409 and go on). Under REPEATABLE READ or SERIALIZABLE,
+     * PostgreSQL raises a serialization failure instead when the conflicting row was committed after the caller's
+     * snapshot: the caller retries its transaction.
      */
     override fun insert(record: SagaRecord, now: Instant) {
         val inserted = SagaTable.insertIgnore {

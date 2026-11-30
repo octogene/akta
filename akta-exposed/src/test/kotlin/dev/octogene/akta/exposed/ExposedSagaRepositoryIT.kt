@@ -33,6 +33,7 @@ import org.junit.jupiter.api.Test
 import org.junit.jupiter.api.TestInstance
 import org.testcontainers.postgresql.PostgreSQLContainer
 import java.sql.Connection
+import java.sql.SQLException
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.Executors
 import kotlin.test.assertEquals
@@ -290,6 +291,42 @@ class ExposedSagaRepositoryIT {
             exec("SELECT 42") { it.next(); it.getInt(1) }                       // still usable: no aborted transaction
         }
         assertEquals(42, after)
+    }
+
+    @Test
+    fun `under REPEATABLE READ, a duplicate leaves the transaction usable when the saga that holds the key predates it`() {
+        val engine = engine("stock" to { throw StepNotSent("down") })
+        val holder = engine.start("item-10")
+        val after = transaction(db = database, transactionIsolation = Connection.TRANSACTION_REPEATABLE_READ) {
+            val duplicate = assertFailsWith<DuplicateSagaException> { engine.create(current!!, "item-10") }
+            assertEquals(holder.id, duplicate.existingSagaId)
+            exec("SELECT 42") { it.next(); it.getInt(1) }
+        }
+        assertEquals(42, after)
+    }
+
+    @Test
+    fun `under REPEATABLE READ, a saga committed after the transaction's snapshot aborts it with a serialization failure`() {
+        val engine = engine("stock" to { throw StepNotSent("down") })
+        val snapshotTaken = CountDownLatch(1)
+        val committed = CountDownLatch(1)
+        val other = Thread {
+            snapshotTaken.await()
+            engine.start("item-11")
+            committed.countDown()
+        }
+        other.start()
+        val error = assertFailsWith<SQLException> {
+            transaction(db = database, transactionIsolation = Connection.TRANSACTION_REPEATABLE_READ) {
+                exec("SELECT 1") { }                                    // the snapshot is taken by the first statement
+                snapshotTaken.countDown()
+                committed.await()
+                engine.create(current!!, "item-11")
+            }
+        }
+        other.join()
+        val sqlState = generateSequence<Throwable>(error) { it.cause }.filterIsInstance<SQLException>().firstNotNullOfOrNull { it.sqlState }
+        assertEquals("40001", sqlState)                                 // serialization_failure: the caller retries
     }
 
     @Test
