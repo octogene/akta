@@ -54,10 +54,13 @@ Data that cannot be read stops a saga before any call. It is postponed and retri
 
 ### Changing its steps
 
-A running saga stores the **index** of its current step, and finds the outputs of the steps before it by **name**. So:
+A running saga stores the **index** of its current step, with its **name**, and finds the outputs of the steps before it by name. So:
 
 - **Appending steps at the end** is safe: running sagas go on to them.
 - **Inserting, removing, renaming or reordering steps** before the current one would make a saga run a step it did already, or another in its place, and undo steps it never did. The engine checks each step a saga did against the definition's step at that index, before any call, and stops the saga instead: postponed, then stuck (`RESUME_FAILING`) with `Saga … did step 1 as 'print-label', but saga type SHIPMENT has 'weigh' there: its steps changed under the saga`. Deploy back the version it ran with, then retry it.
-- **Changing the current step itself** (replacing or renaming the step a saga is on, which it has not done yet) is not detected: the new step runs. Its idempotency key changes with its name, so an outcome still unknown is replayed as a new request.
+- **Renaming or replacing the current step** (the step a saga is on, which it has not done yet) depends on whether it was called:
+    - **Nothing sent yet** (the step is ready, its idempotency key never used): the saga runs the new step, as if it had just moved to it.
+    - **A call may have been sent** (an outcome being checked or replayed, a signal awaited, the step stuck, its key in use): the saga stops, as above, with `Saga … is on step 2 'notify-carrier', but saga type SHIPMENT has 'call-carrier' there, and a call of 'notify-carrier' may have been sent (CHECKING)`. The new step would send another idempotency key, its name being part of it, or check a service that never had the call.
+- **Changing what a step does under the same name** is not detected: the name is the step's identity. A saga on that step runs the new code.
 
 For anything but appending, declare a new saga type, as for data, and keep the old one until its last saga has finished.

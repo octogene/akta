@@ -586,6 +586,7 @@ public class SagaEngine(
             // Decoded before any call. Data that cannot be read throws here and rolls the transaction back; resumeDue
             // then postpones the saga, since another version of the code may be able to read it.
             val ctx = context(acting, def, decoded)
+            acting = currentStep(acting, def)
             val signalStep = if (step is SignalStep<*, *> && acting is SagaPhase.Running) def.signalStepAt(acting.stepIndex) else null
             if (signalStep != null && acting.step is StepState.Waiting) {
                 // The timeout passed without the signal: the step's timeout check decides, claimed below.
@@ -866,6 +867,34 @@ public class SagaEngine(
                     "its steps changed under the saga. Deploy the version it ran with; only steps appended at the end are " +
                     "safe for running sagas, any other change takes a new saga type",
             )
+        }
+    }
+
+    /**
+     * [saga], on the step it moved to. The steps before it are checked by their saved results ([checkSteps]); the
+     * current one has none yet, so the saga row keeps its name. When a deployment renamed or replaced it:
+     * - nothing was sent yet (READY, its idempotency key never used): the saga takes the definition's step, and its
+     *   name, as if it had just moved to it;
+     * - a call may have been sent (a check, a replay, a signal awaited, stuck, a key in use): stopped as [checkSteps]
+     *   stops a saga, since the new step would send another key, or check a service that never had the call.
+     * A row that has no name (written by a repository that does not store it) takes the definition's.
+     */
+    private fun currentStep(saga: SagaPhase.Unfinished, def: AnyDefinition): SagaPhase.Unfinished {
+        val now = def.steps.getOrNull(saga.stepIndex)?.name ?: return saga
+        if (saga.stepName == now) return saga
+        val mayBeSent = saga.step !is StepState.Ready || saga.key.since != null
+        if (saga.stepName != null && mayBeSent) {
+            throw SagaDataException(
+                "Saga ${saga.id} is on step ${saga.stepIndex} '${saga.stepName}', but saga type ${saga.type} has '$now' there, " +
+                    "and a call of '${saga.stepName}' may have been sent (${saga.step.status}): its steps changed under the saga. " +
+                    "Deploy the version it ran with; only steps appended at the end are safe for running sagas, any other " +
+                    "change takes a new saga type",
+            )
+        }
+        return when (saga) {
+            is SagaPhase.Running -> saga.copy(stepName = now)
+            is SagaPhase.Compensating -> saga.copy(stepName = now)
+            is SagaPhase.Finishing -> saga
         }
     }
 

@@ -345,8 +345,8 @@ public final class dev/octogene/akta/SagaLogEntry {
 }
 
 public final class dev/octogene/akta/SagaRecord {
-	public fun <init> (Lkotlin/uuid/Uuid;Ljava/lang/String;Ljava/lang/String;Ldev/octogene/akta/SagaState;ILdev/octogene/akta/StepStatus;ILkotlin/time/Instant;Lkotlin/time/Instant;Ljava/lang/String;Ljava/lang/String;Lkotlin/time/Instant;ILjava/lang/String;Lkotlin/time/Instant;Ljava/lang/String;Ljava/lang/String;Ldev/octogene/akta/StuckReason;Lkotlin/time/Instant;Lkotlin/time/Instant;IILdev/octogene/akta/StepStatus;Ldev/octogene/akta/CallAction;)V
-	public synthetic fun <init> (Lkotlin/uuid/Uuid;Ljava/lang/String;Ljava/lang/String;Ldev/octogene/akta/SagaState;ILdev/octogene/akta/StepStatus;ILkotlin/time/Instant;Lkotlin/time/Instant;Ljava/lang/String;Ljava/lang/String;Lkotlin/time/Instant;ILjava/lang/String;Lkotlin/time/Instant;Ljava/lang/String;Ljava/lang/String;Ldev/octogene/akta/StuckReason;Lkotlin/time/Instant;Lkotlin/time/Instant;IILdev/octogene/akta/StepStatus;Ldev/octogene/akta/CallAction;ILkotlin/jvm/internal/DefaultConstructorMarker;)V
+	public fun <init> (Lkotlin/uuid/Uuid;Ljava/lang/String;Ljava/lang/String;Ldev/octogene/akta/SagaState;ILdev/octogene/akta/StepStatus;ILkotlin/time/Instant;Lkotlin/time/Instant;Ljava/lang/String;Ljava/lang/String;Lkotlin/time/Instant;ILjava/lang/String;Lkotlin/time/Instant;Ljava/lang/String;Ljava/lang/String;Ldev/octogene/akta/StuckReason;Lkotlin/time/Instant;Lkotlin/time/Instant;IILdev/octogene/akta/StepStatus;Ldev/octogene/akta/CallAction;Ljava/lang/String;)V
+	public synthetic fun <init> (Lkotlin/uuid/Uuid;Ljava/lang/String;Ljava/lang/String;Ldev/octogene/akta/SagaState;ILdev/octogene/akta/StepStatus;ILkotlin/time/Instant;Lkotlin/time/Instant;Ljava/lang/String;Ljava/lang/String;Lkotlin/time/Instant;ILjava/lang/String;Lkotlin/time/Instant;Ljava/lang/String;Ljava/lang/String;Ldev/octogene/akta/StuckReason;Lkotlin/time/Instant;Lkotlin/time/Instant;IILdev/octogene/akta/StepStatus;Ldev/octogene/akta/CallAction;Ljava/lang/String;ILkotlin/jvm/internal/DefaultConstructorMarker;)V
 	public final fun component1 ()Lkotlin/uuid/Uuid;
 	public final fun component10 ()Ljava/lang/String;
 	public final fun component11 ()Ljava/lang/String;
@@ -364,6 +364,7 @@ public final class dev/octogene/akta/SagaRecord {
 	public final fun component22 ()I
 	public final fun component23 ()Ldev/octogene/akta/StepStatus;
 	public final fun component24 ()Ldev/octogene/akta/CallAction;
+	public final fun component25 ()Ljava/lang/String;
 	public final fun component3 ()Ljava/lang/String;
 	public final fun component4 ()Ldev/octogene/akta/SagaState;
 	public final fun component5 ()I
@@ -371,8 +372,8 @@ public final class dev/octogene/akta/SagaRecord {
 	public final fun component7 ()I
 	public final fun component8 ()Lkotlin/time/Instant;
 	public final fun component9 ()Lkotlin/time/Instant;
-	public final fun copy (Lkotlin/uuid/Uuid;Ljava/lang/String;Ljava/lang/String;Ldev/octogene/akta/SagaState;ILdev/octogene/akta/StepStatus;ILkotlin/time/Instant;Lkotlin/time/Instant;Ljava/lang/String;Ljava/lang/String;Lkotlin/time/Instant;ILjava/lang/String;Lkotlin/time/Instant;Ljava/lang/String;Ljava/lang/String;Ldev/octogene/akta/StuckReason;Lkotlin/time/Instant;Lkotlin/time/Instant;IILdev/octogene/akta/StepStatus;Ldev/octogene/akta/CallAction;)Ldev/octogene/akta/SagaRecord;
-	public static synthetic fun copy$default (Ldev/octogene/akta/SagaRecord;Lkotlin/uuid/Uuid;Ljava/lang/String;Ljava/lang/String;Ldev/octogene/akta/SagaState;ILdev/octogene/akta/StepStatus;ILkotlin/time/Instant;Lkotlin/time/Instant;Ljava/lang/String;Ljava/lang/String;Lkotlin/time/Instant;ILjava/lang/String;Lkotlin/time/Instant;Ljava/lang/String;Ljava/lang/String;Ldev/octogene/akta/StuckReason;Lkotlin/time/Instant;Lkotlin/time/Instant;IILdev/octogene/akta/StepStatus;Ldev/octogene/akta/CallAction;ILjava/lang/Object;)Ldev/octogene/akta/SagaRecord;
+	public final fun copy (Lkotlin/uuid/Uuid;Ljava/lang/String;Ljava/lang/String;Ldev/octogene/akta/SagaState;ILdev/octogene/akta/StepStatus;ILkotlin/time/Instant;Lkotlin/time/Instant;Ljava/lang/String;Ljava/lang/String;Lkotlin/time/Instant;ILjava/lang/String;Lkotlin/time/Instant;Ljava/lang/String;Ljava/lang/String;Ldev/octogene/akta/StuckReason;Lkotlin/time/Instant;Lkotlin/time/Instant;IILdev/octogene/akta/StepStatus;Ldev/octogene/akta/CallAction;Ljava/lang/String;)Ldev/octogene/akta/SagaRecord;
+	public static synthetic fun copy$default (Ldev/octogene/akta/SagaRecord;Lkotlin/uuid/Uuid;Ljava/lang/String;Ljava/lang/String;Ldev/octogene/akta/SagaState;ILdev/octogene/akta/StepStatus;ILkotlin/time/Instant;Lkotlin/time/Instant;Ljava/lang/String;Ljava/lang/String;Lkotlin/time/Instant;ILjava/lang/String;Lkotlin/time/Instant;Ljava/lang/String;Ljava/lang/String;Ldev/octogene/akta/StuckReason;Lkotlin/time/Instant;Lkotlin/time/Instant;IILdev/octogene/akta/StepStatus;Ldev/octogene/akta/CallAction;Ljava/lang/String;ILjava/lang/Object;)Ldev/octogene/akta/SagaRecord;
 	public fun equals (Ljava/lang/Object;)Z
 	public final fun getAttempts ()I
 	public final fun getCallAction ()Ldev/octogene/akta/CallAction;
@@ -392,6 +393,7 @@ public final class dev/octogene/akta/SagaRecord {
 	public final fun getResumeFailures ()I
 	public final fun getState ()Ldev/octogene/akta/SagaState;
 	public final fun getStepIndex ()I
+	public final fun getStepName ()Ljava/lang/String;
 	public final fun getStepStatus ()Ldev/octogene/akta/StepStatus;
 	public final fun getStuckAt ()Lkotlin/time/Instant;
 	public final fun getStuckFrom ()Ldev/octogene/akta/StepStatus;
