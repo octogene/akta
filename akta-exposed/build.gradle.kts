@@ -2,7 +2,7 @@ plugins {
     alias(libs.plugins.kotlin.jvm)
     alias(libs.plugins.kotlin.serialization)       // for the tests' @Serializable data
     `java-library`
-    `maven-publish`
+    alias(libs.plugins.maven.publish)             // to Maven Central: configured once, in the root build
 }
 
 kotlin {
@@ -14,9 +14,7 @@ kotlin {
     abiValidation()
 }
 
-java {
-    withSourcesJar()
-}
+description = "The PostgreSQL store of akta, a saga engine for Kotlin: built on Exposed, with its schema."
 
 dependencies {
     api(project(":akta-core"))
@@ -58,12 +56,3 @@ fun registerTaggedTest(name: String, tag: String, description: String) = tasks.r
 
 registerTaggedTest("benchmark", "benchmark", "Measures the cost of a saga against PostgreSQL.")
 registerTaggedTest("stressTest", "stress", "Runs many sagas with random failures and checks the invariants.")
-
-publishing {
-    publications {
-        create<MavenPublication>("maven") {
-            artifactId = "akta-exposed"
-            from(components["java"])
-        }
-    }
-}
