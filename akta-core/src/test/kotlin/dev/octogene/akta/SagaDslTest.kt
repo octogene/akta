@@ -387,7 +387,7 @@ class SagaDslTest {
                 execute {
                     when (name) {
                         "print-label", "create-label" -> "LBL-${labels.size + 1}".also { labels += it }
-                        "notify-carrier" -> if (carrierUp) "CAR-1" else throw StepNotSent("carrier API: 502")
+                        "notify-carrier", "call-carrier" -> if (carrierUp) "CAR-1" else throw StepNotSent("carrier API: 502")
                         else -> name.uppercase()
                     }
                 }
@@ -430,6 +430,62 @@ class SagaDslTest {
 
         assertEquals(StuckReason.RESUME_FAILING, saga.stuckReason)
         assertTrue("did step 1 as 'print-label', but saga type SHIPMENT has 'create-label' there" in saga.lastError!!, saga.lastError)
+    }
+
+    @Test
+    fun `the saga row keeps the name of the step it is on, until it finishes`() {
+        val shipment = shipment("pack", "print-label", "notify-carrier")
+        val engine = engine(shipment, config = SagaConfig(maxAttempts = 1))
+        val id = engine.create(shipment, "shipment:5")
+        assertEquals("pack", repository.find(id)!!.stepName)
+
+        val stuck = runBlocking { engine.run(id, now + 10.seconds) }
+        assertEquals(2 to "notify-carrier", stuck.stepIndex to stuck.stepName)
+
+        carrierUp = true
+        val done = runBlocking { engine.retry(id, "alice") }
+        assertEquals(SagaState.COMPLETED, done.state)
+        assertNull(done.stepName)
+    }
+
+    @Test
+    fun `the current step renamed before anything was sent runs as the new step, under its name`() {
+        val saga = retriedAfterDeploy(
+            steps = listOf("pack", "print-label", "notify-carrier"),                  // StepNotSent: never sent
+            now = listOf("pack", "print-label", "call-carrier"),
+        )
+
+        assertEquals(SagaState.COMPLETED, saga.state)
+        assertEquals(listOf("pack", "print-label", "call-carrier"), repository.storedResults(saga.id).map { it.stepName })
+    }
+
+    @Test
+    fun `the current step renamed after a call may have been sent stops the saga, instead of calling the new step`() {
+        val before = shipment("pack", "print-label", "notify-carrier")
+        val config = SagaConfig(maxAttempts = 1)
+        val id = engine(before, config = config).create(before, "shipment:5")
+        runBlocking { engine(before, config = config).run(id, now + 10.seconds) }
+        // As a call of unknown outcome leaves it: to be checked, the old step's call may have been applied.
+        val stuck = repository.find(id)!!
+        repository.save(stuck.copy(stepStatus = StepStatus.CHECKING, stuckReason = null, stuckAt = null, nextAttemptAt = now), now)
+        carrierUp = true
+
+        val after = engine(shipment("pack", "print-label", "call-carrier"), config = config)
+        assertEquals(setOf(id), runBlocking { after.resumeDue() }.failures.keys)
+
+        val saga = repository.find(id)!!
+        assertEquals(StuckReason.RESUME_FAILING, saga.stuckReason)
+        assertEquals(StepStatus.CHECKING, saga.stuckFrom)
+        assertEquals("notify-carrier", saga.stepName)                                // kept, for the version it ran with
+        assertEquals(listOf("pack", "print-label"), repository.storedResults(id).map { it.stepName })  // call-carrier not called
+        val lastError = saga.lastError!!
+        assertTrue("is on step 2 'notify-carrier', but saga type SHIPMENT has 'call-carrier' there" in lastError, lastError)
+        assertTrue("may have been sent (CHECKING)" in lastError, lastError)
+
+        // The version it ran with, deployed again: the saga resumes its check (none here: an operator decides).
+        val resumed = runBlocking { engine(before, config = config).retry(id, "alice") }
+        assertEquals(StuckReason.CANNOT_TELL, resumed.stuckReason, resumed.lastError)
+        assertEquals("notify-carrier", resumed.stepName)
     }
 
     @Test

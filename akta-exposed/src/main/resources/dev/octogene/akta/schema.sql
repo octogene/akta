@@ -7,6 +7,7 @@ CREATE TABLE saga (
     business_key    text        NOT NULL,                 -- e.g. the item id
     state           text        NOT NULL CHECK (state IN ('RUNNING', 'COMPENSATING', 'FINISHING', 'COMPLETED', 'FAILED')),
     step_index      int         NOT NULL CHECK (step_index >= 0),
+    step_name       text,                                 -- the step at step_index, while running or compensating
     step_status     text        NOT NULL CHECK (step_status IN ('READY', 'IN_PROGRESS', 'WAITING', 'CHECKING', 'REPLAYING', 'STUCK')),
     attempts        int         NOT NULL DEFAULT 0 CHECK (attempts >= 0),
     check_failures  int         NOT NULL DEFAULT 0 CHECK (check_failures >= 0),

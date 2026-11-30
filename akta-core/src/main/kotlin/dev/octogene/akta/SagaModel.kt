@@ -160,6 +160,11 @@ public data class SagaRecord(
     val stuckFrom: StepStatus? = null,
     /** The call in flight, while the step is IN_PROGRESS (until [lockedUntil]); null otherwise. */
     val callAction: CallAction? = null,
+    /**
+     * The name of the step at [stepIndex], while the saga runs or compensates; null once it finishes. Written when the
+     * saga moves to a step, so that the engine sees when a deployment renamed or replaced the step it is on.
+     */
+    val stepName: String? = null,
 )
 
 /** What a call in flight does. Stored: never rename one. */

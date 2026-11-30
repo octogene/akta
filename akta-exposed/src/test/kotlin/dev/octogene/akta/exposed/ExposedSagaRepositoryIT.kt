@@ -180,6 +180,18 @@ class ExposedSagaRepositoryIT {
     }
 
     @Test
+    fun `the name of the current step is stored with the saga, and cleared once it finishes`() {
+        val engine = engine("stock" to { "STK-1" }, "booking" to { throw StepNotSent("booking API: 502") })
+        val saga = engine.start("item-12")
+
+        assertEquals(1 to "booking", saga.stepIndex to saga.stepName)
+        assertEquals("booking", runBlocking { engine.find(saga.id) }!!.stepName)            // read back from PostgreSQL
+        val done = engine("stock" to { "STK-1" }, "booking" to { "RES-1" }).start("item-13")
+        assertEquals(SagaState.COMPLETED, done.state)
+        assertNull(runBlocking { engine.find(done.id) }!!.stepName)
+    }
+
+    @Test
     fun `compensation marks results as compensated`() {
         val saga = engine("stock" to { "STK-1" }, "booking" to { throw StepRejected("no") }).start("item-2")
 

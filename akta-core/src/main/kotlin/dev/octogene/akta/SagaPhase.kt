@@ -81,6 +81,11 @@ internal sealed interface SagaPhase {
     /** Running or compensating: a current step to act on. */
     sealed interface Unfinished : SagaPhase {
         val step: StepState
+        /**
+         * The name of the step at [stepIndex] when the saga moved to it, as the row stores it: null while finishing, and
+         * on a row written before it was stored.
+         */
+        val stepName: String?
         val checkFailures: Int
         val resumeFailures: Int
         val key: KeyState
@@ -123,6 +128,7 @@ internal sealed interface SagaPhase {
         override val cancellation: Cancellation?,
         override val lastError: String?,
         val refusal: String?,
+        override val stepName: String?,
     ) : Unfinished {
         override val state: SagaState get() = SagaState.RUNNING
     }
@@ -139,6 +145,7 @@ internal sealed interface SagaPhase {
         override val cancellation: Cancellation?,
         override val lastError: String?,
         val failureReason: String,
+        override val stepName: String?,
     ) : Unfinished {
         override val state: SagaState get() = SagaState.COMPENSATING
     }
@@ -158,6 +165,7 @@ internal sealed interface SagaPhase {
         val failureReason: String?,
     ) : Unfinished {
         override val state: SagaState get() = SagaState.FINISHING
+        override val stepName: String? get() = null
         override val checkFailures: Int get() = 0
         override val key: KeyState get() = NO_KEY
         /** What it ends as once its hook ran. */
@@ -193,11 +201,11 @@ internal sealed interface SagaPhase {
         return when (this) {
             is Running -> base.withStep(step).copy(
                 checkFailures = checkFailures, resumeFailures = resumeFailures,
-                keySince = key.since, keyGeneration = key.generation, failureReason = refusal,
+                keySince = key.since, keyGeneration = key.generation, failureReason = refusal, stepName = stepName,
             )
             is Compensating -> base.withStep(step).copy(
                 state = SagaState.COMPENSATING, checkFailures = checkFailures, resumeFailures = resumeFailures,
-                keySince = key.since, keyGeneration = key.generation, failureReason = failureReason,
+                keySince = key.since, keyGeneration = key.generation, failureReason = failureReason, stepName = stepName,
             )
             is Finishing -> base.withStep(step).copy(state = SagaState.FINISHING, resumeFailures = resumeFailures, failureReason = failureReason)
             is Finished -> base.copy(state = state, nextAttemptAt = lastDue, failureReason = failureReason)
@@ -239,7 +247,7 @@ internal sealed interface SagaPhase {
                     rule(row.callAction != CallAction.COMPENSATE) { "a running saga does not compensate" }
                     SagaPhase.Running(
                         identity, row.stepIndex, step, row.attempts, row.checkFailures, row.resumeFailures, key, cancellation, row.lastError,
-                        row.failureReason,
+                        row.failureReason, row.stepName,
                     )
                 }
                 SagaState.COMPENSATING -> {
@@ -248,7 +256,7 @@ internal sealed interface SagaPhase {
                     rule(row.callAction == null || row.callAction == CallAction.COMPENSATE) { "a compensating saga only compensates" }
                     SagaPhase.Compensating(
                         identity, row.stepIndex, step, row.attempts, row.checkFailures, row.resumeFailures, key, cancellation, row.lastError,
-                        checkNotNull(row.failureReason),
+                        checkNotNull(row.failureReason), row.stepName,
                     )
                 }
                 SagaState.FINISHING -> {
@@ -256,6 +264,7 @@ internal sealed interface SagaPhase {
                         "a finishing saga only runs its hook, or is stuck"
                     }
                     rule(row.checkFailures == 0 && row.keySince == null && row.keyGeneration == 0) { "a finishing saga has no check nor key" }
+                    rule(row.stepName == null) { "a finishing saga is on no step" }
                     rule(row.stuckReason == null || row.stuckReason == StuckReason.HOOK_FAILED || row.stuckReason == StuckReason.RESUME_FAILING) {
                         "a finishing saga is stuck by its hook, or by resume failures"
                     }
@@ -270,6 +279,7 @@ internal sealed interface SagaPhase {
                     rule(row.stepStatus == StepStatus.READY) { "a finished saga has no step in progress" }
                     rule(row.checkFailures == 0 && row.resumeFailures == 0) { "a finished saga has no failure counted" }
                     rule(row.keySince == null && row.keyGeneration == 0) { "a finished saga has no key" }
+                    rule(row.stepName == null) { "a finished saga is on no step" }
                     rule((row.state == SagaState.FAILED) == (row.failureReason != null)) { "a saga failed for a reason, and completed without one" }
                     rule(row.state == SagaState.FAILED || row.lastError == null) { "a completed saga has no error" }
                     SagaPhase.Finished(identity, row.stepIndex, row.attempts, row.nextAttemptAt, cancellation, row.lastError, row.failureReason)
