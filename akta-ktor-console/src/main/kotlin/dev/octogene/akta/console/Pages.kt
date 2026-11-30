@@ -121,7 +121,7 @@ internal fun page(base: String, title: String, section: Section? = null, content
     body {
         header(classes = "top") {
             div(classes = "top-inner") {
-                a(href = base, classes = "brand") {
+                a(href = "$base/", classes = "brand") {
                     span(classes = "logo") {
                         attributes["aria-hidden"] = "true"
                         unsafe { +LOGO }
@@ -130,7 +130,7 @@ internal fun page(base: String, title: String, section: Section? = null, content
                     span(classes = "product") { +"console" }
                 }
                 nav {
-                    navLink(base, "Sagas", section == Section.SAGAS)
+                    navLink("$base/", "Sagas", section == Section.SAGAS)
                     navLink("$base/queue", "Stuck", section == Section.STUCK)
                 }
                 form(action = "$base/search", method = FormMethod.get, classes = "search") {

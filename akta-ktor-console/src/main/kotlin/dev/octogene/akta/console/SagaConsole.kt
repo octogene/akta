@@ -102,7 +102,7 @@ public fun Route.sagaConsole(engine: SagaEngine, actor: ((ApplicationCall) -> St
     get("search") {
         val base = call.base(depth = 1)
         val query = call.request.queryParameters["q"]?.trim().orEmpty()
-        if (query.isEmpty()) return@get call.respondRedirect(base)
+        if (query.isEmpty()) return@get call.respondRedirect("$base/")
         val id = try {
             Uuid.parse(query)
         } catch (_: IllegalArgumentException) {
@@ -170,11 +170,16 @@ public fun Route.sagaConsole(engine: SagaEngine, actor: ((ApplicationCall) -> St
 @OptIn(ExperimentalUuidApi::class)
 private suspend fun SagaEngine.panel(id: Uuid): SagaPanel? = detail(id, HISTORY_SHOWN)?.let(::SagaPanel)
 
-/** The console's root path: this request's path without its last [depth] segments, the console's own. */
-private fun ApplicationCall.base(depth: Int): String {
-    val segments = request.path().trimEnd('/').split('/')
-    return segments.dropLast(depth).joinToString("/")
-}
+/**
+ * The console's root path: this request's path without its last [depth] segments, the console's own. Each link and
+ * redirect is built on it, so it never starts with two slashes, which a browser reads as another host (`//queue`): the
+ * empty segments of a path such as `///queue`, which routing ignores, are dropped. Mounted at the application's root,
+ * it is empty: the overview is then `$base/`, as everywhere.
+ */
+internal fun ApplicationCall.base(depth: Int): String = consoleBase(request.path(), depth)
+
+internal fun consoleBase(path: String, depth: Int): String =
+    path.split('/').filter { it.isNotEmpty() }.dropLast(depth).joinToString("") { "/$it" }
 
 @OptIn(ExperimentalUuidApi::class)
 private fun ApplicationCall.sagaId(): Uuid? = try {

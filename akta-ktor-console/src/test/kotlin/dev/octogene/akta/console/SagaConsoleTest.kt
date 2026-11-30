@@ -21,6 +21,7 @@ import io.ktor.client.statement.HttpResponse
 import io.ktor.client.statement.bodyAsText
 import io.ktor.http.HttpHeaders
 import io.ktor.http.HttpStatusCode
+import io.ktor.http.encodedPath
 import io.ktor.http.parameters
 import io.ktor.server.application.ApplicationCall
 import io.ktor.server.routing.route
@@ -112,6 +113,65 @@ class SagaConsoleTest {
         // With a trailing slash too, and its links still point inside the console.
         val slash = page("/")
         assertTrue("""href="/admin/console/queue"""" in slash, slash)
+    }
+
+    /** Every link, form and asset of [html]: none starts with two slashes, which a browser takes for another host. */
+    private fun assertSameSite(html: String) {
+        val targets = Regex("""(?:href|src|action|hx-post)="([^"]*)"""").findAll(html).map { it.groupValues[1] }.toList()
+        assertTrue(targets.isNotEmpty(), html)
+        for (target in targets) assertTrue(target.startsWith("/") && !target.startsWith("//"), "$target in $html")
+    }
+
+    @Test
+    fun `mounted at the application's root, links and redirects stay on the site`() = testApplication {
+        routing { sagaConsole(engine) { "alice" } }
+        val id = stuck("item-9")
+        val noRedirect = createClient { followRedirects = false }
+
+        for (path in listOf("/", "/queue", "/saga/$id", "/search?q=item-9")) {
+            val response = client.get(path)
+            assertEquals(HttpStatusCode.OK, response.status, path)
+            assertSameSite(response.bodyAsText())
+        }
+        val queue = client.get("/queue").bodyAsText()
+        assertTrue("""href="/saga/$id"""" in queue && """<a href="/" class="brand">""" in queue, queue)
+        // An empty search goes back to the overview: "/", not an empty Location.
+        assertEquals("/", noRedirect.get("/search?q=").headers[HttpHeaders.Location])
+        assertEquals("/saga/$id", noRedirect.get("/search?q=$id").headers[HttpHeaders.Location])
+
+        // Routing ignores repeated slashes, and serves these pages: their links must not keep them, "//queue" being
+        // the host "queue".
+        for (path in listOf("//queue", "///queue", "//saga/$id")) {
+            val response = client.get { url { encodedPath = path } }
+            assertEquals(HttpStatusCode.OK, response.status, path)
+            assertSameSite(response.bodyAsText())
+        }
+        val repeated = noRedirect.get {
+            url {
+                encodedPath = "///search"
+                parameters.append("q", "")
+            }
+        }
+        assertEquals(HttpStatusCode.Found, repeated.status)
+        assertEquals("/", repeated.headers[HttpHeaders.Location])
+    }
+
+    @Test
+    fun `the console's path is its route's, without the empty segments of the request`() {
+        assertEquals("", consoleBase("/", depth = 0))
+        assertEquals("", consoleBase("///queue", depth = 1))
+        assertEquals("", consoleBase("//saga/x/retry", depth = 3))
+        assertEquals("/admin/console", consoleBase("/admin/console/", depth = 0))
+        assertEquals("/admin/console", consoleBase("/admin//console//queue", depth = 1))
+        assertEquals("/admin/console", consoleBase("/admin/console/saga/x", depth = 2))
+    }
+
+    @Test
+    fun `under a path, an empty search goes back to the overview`() = console {
+        val response = createClient { followRedirects = false }.get("/admin/console/search?q=")
+        assertEquals("/admin/console/", response.headers[HttpHeaders.Location])
+        assertTrue("""<a href="/admin/console/" class="brand">""" in page("/queue"))
+        assertEquals(HttpStatusCode.OK, client.get("/admin/console/").status)
     }
 
     @Test
