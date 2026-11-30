@@ -1,7 +1,7 @@
 plugins {
     alias(libs.plugins.kotlin.jvm)
     `java-library`
-    `maven-publish`
+    alias(libs.plugins.maven.publish)             // to Maven Central: configured once, in the root build
 }
 
 kotlin {
@@ -13,9 +13,7 @@ kotlin {
     abiValidation()
 }
 
-java {
-    withSourcesJar()
-}
+description = "An operators' console for akta sagas, HTML pages with htmx, mounted in a Ktor application."
 
 dependencies {
     api(project(":akta-core"))
@@ -43,13 +41,4 @@ tasks.register<JavaExec>("runDemo") {
     description = "Runs the console on demo sagas, at http://127.0.0.1:8089/admin/console/"
     classpath = sourceSets["test"].runtimeClasspath
     mainClass.set("dev.octogene.akta.console.DemoKt")
-}
-
-publishing {
-    publications {
-        create<MavenPublication>("maven") {
-            artifactId = "akta-ktor-console"
-            from(components["java"])
-        }
-    }
 }

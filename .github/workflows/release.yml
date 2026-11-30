@@ -1,0 +1,52 @@
+name: Release
+
+# On a version tag (v0.1.0): checks that it is the build's version, runs the checks and tests, then uploads the
+# libraries, signed, to Maven Central in one deployment. Central validates it; it is released by hand on
+# central.sonatype.com (Deployments). The steps before and after: RELEASING.md.
+on:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release
+  cancel-in-progress: false
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    environment: maven-central                    # the secrets below are this environment's
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+      - uses: gradle/actions/setup-gradle@v4
+      - name: The tag is the build's version
+        run: |
+          version=$(./gradlew -q :akta-core:properties --property version | sed -n 's/^version: //p')
+          if [ "v$version" != "$GITHUB_REF_NAME" ]; then
+            echo "::error::Tag $GITHUB_REF_NAME, but the build's version is $version (build.gradle.kts)."
+            exit 1
+          fi
+      - name: The secrets are set
+        env:
+          USERNAME: ${{ secrets.MAVEN_CENTRAL_USERNAME }}
+          PASSWORD: ${{ secrets.MAVEN_CENTRAL_PASSWORD }}
+          KEY: ${{ secrets.SIGNING_KEY }}
+        run: |
+          # Unsigned, the build would still upload, and Central would refuse it.
+          for name in USERNAME PASSWORD KEY; do
+            if [ -z "${!name}" ]; then echo "::error::Secret for $name not set (RELEASING.md)."; exit 1; fi
+          done
+      - run: ./gradlew checkKotlinAbi ktlintCheck test stressTest
+      - run: ./gradlew publishToMavenCentral --no-configuration-cache
+        env:
+          ORG_GRADLE_PROJECT_mavenCentralUsername: ${{ secrets.MAVEN_CENTRAL_USERNAME }}
+          ORG_GRADLE_PROJECT_mavenCentralPassword: ${{ secrets.MAVEN_CENTRAL_PASSWORD }}
+          ORG_GRADLE_PROJECT_signingInMemoryKey: ${{ secrets.SIGNING_KEY }}
+          ORG_GRADLE_PROJECT_signingInMemoryKeyPassword: ${{ secrets.SIGNING_KEY_PASSWORD }}

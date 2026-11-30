@@ -2,7 +2,7 @@ plugins {
     alias(libs.plugins.kotlin.jvm)
     alias(libs.plugins.kotlin.serialization)       // the API's JSON bodies
     `java-library`
-    `maven-publish`
+    alias(libs.plugins.maven.publish)             // to Maven Central: configured once, in the root build
 }
 
 kotlin {
@@ -14,9 +14,7 @@ kotlin {
     abiValidation()
 }
 
-java {
-    withSourcesJar()
-}
+description = "An admin API for akta sagas, mounted in a Ktor application."
 
 dependencies {
     api(project(":akta-core"))
@@ -32,13 +30,4 @@ dependencies {
 
 tasks.test {
     useJUnitPlatform()
-}
-
-publishing {
-    publications {
-        create<MavenPublication>("maven") {
-            artifactId = "akta-ktor"
-            from(components["java"])
-        }
-    }
 }

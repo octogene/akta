@@ -2,7 +2,7 @@ plugins {
     alias(libs.plugins.kotlin.jvm)
     alias(libs.plugins.kotlin.serialization)       // for the tests' @Serializable data
     `java-library`
-    `maven-publish`
+    alias(libs.plugins.maven.publish)             // to Maven Central: configured once, in the root build
 }
 
 kotlin {
@@ -14,9 +14,7 @@ kotlin {
     abiValidation()
 }
 
-java {
-    withSourcesJar()
-}
+description = "A saga engine for Kotlin services that call external systems: the engine, its DSL, and an in-memory store for tests."
 
 dependencies {
     api(libs.kotlinx.coroutines.core)
@@ -31,13 +29,4 @@ dependencies {
 
 tasks.test {
     useJUnitPlatform()
-}
-
-publishing {
-    publications {
-        create<MavenPublication>("maven") {
-            artifactId = "akta-core"
-            from(components["java"])
-        }
-    }
 }
