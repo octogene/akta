@@ -93,7 +93,7 @@ The **current step of a saga running forward** also carries `output`: what `mark
 
 - `markDone` and `abort` are `NONE` (the step has no output: give none, it would be refused), `OPTIONAL` (left out, the action uses what is saved, or null for a nullable type) or `REQUIRED`.
 - `saved`: an output is saved for the step already (after `RECORD_FAILED`), and is used when none is given.
-- `signal` and `signalKept`: on a signal step, `mark-done`'s output is the signal's value, which `onSignal` accepts or refuses. When the signal was received and kept, `mark-done` without an output uses it, and refuses another value.
+- `signal` and `signalKept`: on a signal step, `mark-done`'s output is the signal's value, which `onSignal` accepts or refuses. When the signal was received and kept, `mark-done` uses it and takes no output (`markDone` is `NONE`): the signal received is never replaced. An output given is stored as the engine encodes it, not as typed.
 - `type` is what the output is checked against. Its fields are not described yet: the step's code, or a saved output, shows its shape.
 
 A saga's **input is never in a response**, nor any step output: they may hold personal data. The history shows what `logAs` returns, an identifier, as it does everywhere else.
@@ -117,7 +117,7 @@ curl -X POST -H 'Content-Type: application/json' https://…/admin/sagas/$ID/ret
 curl -X POST -H 'Content-Type: application/json' -d '{"reason": "customer left"}' https://…/admin/sagas/$ID/cancel
 ```
 
-`output` is the step's output as a **JSON value**: a string, a number or an object, as `KotlinxJsonSagaSerializer` stores it. The engine checks it against the step's type before saving it. Left out, `markDone` keeps the output already saved for the step (after `RECORD_FAILED`), or there is none. For a signal step, `output` is the signal's value, delivered by hand: the step's `onSignal` accepts or refuses it as it would a signal received, so a refused value compensates instead of marking the step done. Left out, the signal the saga already keeps is used. If your engine uses another `SagaSerializer`, call the engine directly for `markDone` and `abort` with an output.
+`output` is the step's output as a **JSON value**: a string, a number or an object, as `KotlinxJsonSagaSerializer` stores it. The engine checks it against the step's type before saving it. Left out, `markDone` keeps the output already saved for the step (after `RECORD_FAILED`), or there is none. For a signal step, `output` is the signal's value, delivered by hand: the step's `onSignal` accepts or refuses it as it would a signal received, so a refused value compensates instead of marking the step done. When the saga already keeps a signal it received, `output` must be left out: that signal is used, never replaced. If your engine uses another `SagaSerializer`, call the engine directly for `markDone` and `abort` with an output.
 
 ## Errors
 

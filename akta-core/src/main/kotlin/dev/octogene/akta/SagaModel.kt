@@ -316,7 +316,7 @@ public data class SagaStepProgress(
 
 /** Whether an action needs an output from the operator: see [ManualOutput]. */
 public enum class OutputNeed {
-    /** The step has no output: give none, it would be refused. */
+    /** Give none, it would be refused: the step has no output, or (markDone) the signal it received is used. */
     NONE,
 
     /** Left out, the action uses what it has: the output or signal already saved, or null for a nullable type. */
@@ -341,7 +341,7 @@ public data class ManualOutput(
     val saved: Boolean,
     /** For a signal step, its signal's name. */
     val signal: String?,
-    /** The signal was received and is kept: markDone without an output uses it, and refuses another value. */
+    /** The signal was received and is kept: markDone uses it, and refuses any value given ([markDone] is NONE). */
     val signalKept: Boolean,
 )
 

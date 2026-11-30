@@ -459,10 +459,12 @@ class SagaDslTest {
 
         assertFailsWith<IllegalArgumentException> { runBlocking { engine.markDone(id, """{"id":"H-1"}""", "alice") } }
         assertFailsWith<IllegalArgumentException> { runBlocking { engine.markDone(id, null, "alice") } }
-        val done = runBlocking { engine.markDone(id, """{"id":"H-1","warehouse":"north"}""", "alice") }
+        // Written by hand: other spacing and key order. Stored as the engine encodes the step's own output.
+        val done = runBlocking { engine.markDone(id, """{ "warehouse": "north", "id": "H-1" }""", "alice") }
 
         assertEquals(SagaState.COMPLETED, done.state)
         assertEquals("\"H-1\"", repository.results(id)["next"])              // the next step read it, typed
+        assertEquals(serializer.encode(Hold("H-1", "north"), typeOf<Hold>()), repository.results(id)["hold"])
     }
 
     @Test

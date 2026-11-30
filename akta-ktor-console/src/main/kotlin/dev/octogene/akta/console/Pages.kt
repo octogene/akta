@@ -490,8 +490,8 @@ private fun FlowContent.actions(base: String, panel: SagaPanel, now: Instant) {
                     button(type = ButtonType.submit, classes = "button ${if (risky) "danger" else "primary"}") { +action.label }
                     p(classes = "consequence") { +consequence }
                     when (action) {
-                        ManualAction.MARK_DONE -> outputField(output?.markDone, output?.type, output?.saved == true, output?.signalKept == true)
-                        ManualAction.ABORT_CURRENT_STEP_APPLIED -> outputField(output?.abort, output?.type, output?.saved == true, signalKept = false)
+                        ManualAction.MARK_DONE -> outputField(output?.markDone, output?.type, output?.saved == true)
+                        ManualAction.ABORT_CURRENT_STEP_APPLIED -> outputField(output?.abort, output?.type, output?.saved == true)
                         ManualAction.CANCEL -> label(classes = "field") {
                             span { +"Reason" }
                             input(type = InputType.text, name = "reason") { required = true }
@@ -523,7 +523,7 @@ private val ManualAction.undoes: Boolean
     get() = this == ManualAction.ABORT || this == ManualAction.ABORT_CURRENT_STEP_APPLIED || this == ManualAction.CANCEL
 
 /** The output an action needs, as the engine said: none, optional, or required. */
-private fun FlowContent.outputField(need: OutputNeed?, type: String?, saved: Boolean, signalKept: Boolean) {
+private fun FlowContent.outputField(need: OutputNeed?, type: String?, saved: Boolean) {
     if (need == null || need == OutputNeed.NONE) return
     label(classes = "field") {
         span { +"Output, as JSON${type?.let { " ($it)" } ?: ""}" }
@@ -536,11 +536,7 @@ private fun FlowContent.outputField(need: OutputNeed?, type: String?, saved: Boo
     }
     if (need == OutputNeed.OPTIONAL) {
         p(classes = "hint") {
-            +when {
-                signalKept -> "Leave it empty to use the signal received."
-                saved -> "Leave it empty to keep the output already saved."
-                else -> "Leave it empty for none."
-            }
+            +if (saved) "Leave it empty to keep the output already saved." else "Leave it empty for none."
         }
     }
 }

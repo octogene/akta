@@ -7,6 +7,7 @@ import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
 import org.junit.jupiter.api.Test
 import org.junit.jupiter.api.Timeout
+import kotlin.reflect.typeOf
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
 import kotlin.test.assertNull
@@ -747,6 +748,39 @@ class SagaSignalTest {
 
         assertEquals(SagaState.COMPLETED, done.state)
         assertEquals("confirm P-1", calls.last())                               // the signal received
+    }
+
+    @Test
+    fun `markDone on a signal step refuses any value while it keeps a signal, the same one included`() {
+        val definition = watchedReservation()
+        val engine = watchedEngine(definition)
+        val id = engine.create(definition, "R-1")
+        engine.run(id)
+        onSignalBug = true
+        engine.pay(id)
+        assertEquals(StuckReason.RECORD_FAILED, engine.run(id).stuckReason)     // the signal kept: P-1
+        onSignalBug = false
+        val kept = repository.signal(id, "payment")
+        val output = runBlocking { engine.detail(id, 10) }!!.steps!!.single { it.progress == StepProgress.CURRENT }.output!!
+        assertEquals(OutputNeed.NONE, output.markDone)                          // a screen asks for no value
+
+        val same = Json.encodeToString(PaymentResult("P-1", succeeded = true))
+        val refused = assertFailsWith<IllegalArgumentException> { runBlocking { engine.markDone(id, same, "operator") } }
+        assertTrue("keeps the signal 'payment' it received: mark done without a value uses it" in refused.message!!, refused.message)
+        assertEquals(kept, repository.signal(id, "payment"))
+
+        assertEquals(SagaState.COMPLETED, runBlocking { engine.markDone(id, null, "operator") }.state)
+    }
+
+    @Test
+    fun `markDone on a signal step stores the value given as the engine encodes it, not as typed`() {
+        val (engine, id) = stuckWithoutSignal()
+
+        val typed = """{ "succeeded": true, "paymentId": "P-7" }"""
+        assertEquals(SagaState.COMPLETED, runBlocking { engine.markDone(id, typed, "operator") }.state)
+
+        val encoded = KotlinxJsonSagaSerializer().encode(PaymentResult("P-7", succeeded = true), typeOf<PaymentResult>())
+        assertEquals(encoded, repository.signal(id, "payment"))
     }
 
     @Test

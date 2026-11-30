@@ -120,24 +120,24 @@ internal class SagaManualActions(
     }
 
     /**
-     * markDone on a signal step: [output], the signal's value, is stored as its signal (or the one kept is used), and
-     * the step is due at once, to consume it through onSignal: a value onSignal refuses is refused, not marked done.
+     * markDone on a signal step: the step is due at once, to consume its signal through onSignal, so that a value
+     * onSignal refuses is refused, not marked done. The signal is the one the saga received and keeps (after its
+     * onSignal failed), which nothing replaces: the fact the saga decides on. None received: [output] is its value,
+     * delivered by hand, and stored as the signal.
      */
     private fun signalByHand(saga: SagaPhase.Running, step: AnySignalStep, output: String?, now: Instant): Change {
         val kept = repository.signal(saga.id, step.signal)
-        val given = output?.let { manualOutput(saga.id, step, it) }
-        require(given != null || kept != null) {
-            "Step '${step.name}' needs the value of signal '${step.signal}': none was received"
-        }
-        if (given != null && kept == null) {
-            repository.saveSignal(saga.id, step.signal, checkNotNull(given.first), now)
-        } else {
-            require(given == null || given.first == kept) {
-                "Saga ${saga.id} keeps the signal '${step.signal}' it received: retry uses it, or abort gives up"
+        val value = if (kept != null) {
+            require(output == null) {
+                "Saga ${saga.id} keeps the signal '${step.signal}' it received: mark done without a value uses it, or abort gives up"
             }
+            serializer.decodeSaved(kept, checkNotNull(step.outputType)) { "signal '${step.signal}' of saga ${saga.id}" }
+        } else {
+            val given = output?.let { manualOutput(saga.id, step, it) }
+            require(given != null) { "Step '${step.name}' needs the value of signal '${step.signal}': none was received" }
+            repository.saveSignal(saga.id, step.signal, checkNotNull(given.first), now)
+            given.second
         }
-        val value = given?.second
-            ?: serializer.decodeSaved(checkNotNull(kept), checkNotNull(step.outputType)) { "signal '${step.signal}' of saga ${saga.id}" }
         val detail = listOfNotNull("signal by hand", describe(step, value)?.let { "ref=$it" }).joinToString(" ")
         return Change(machine.signalByHand(saga, now), detail)
     }
@@ -152,7 +152,7 @@ internal class SagaManualActions(
         val signal = (step as? SignalStep<*, *>)?.signal
         val forMarkDone = when {
             signal == null -> forAbort
-            signalKept -> OutputNeed.OPTIONAL
+            signalKept -> OutputNeed.NONE                     // the signal received is used, never replaced
             else -> OutputNeed.REQUIRED                       // no value received: it must be given
         }
         return ManualOutput(step.outputType?.displayName(), forMarkDone, forAbort, saved, signal, signalKept)
@@ -166,7 +166,9 @@ internal class SagaManualActions(
 
     /**
      * The output an operator gives for [step], encoded and decoded, after checking it against the step's
-     * output type. Null keeps the output already saved for the step, if any.
+     * output type. Null keeps the output already saved for the step, if any. What is stored is the value encoded by
+     * the engine's serializer, as a step's own output is, not the operator's text: its spacing and key order, and any
+     * key the type does not have, are not kept.
      */
     private fun manualOutput(sagaId: Uuid, step: AnyStep, output: String?): Pair<String?, Any?> {
         val type = step.outputType
@@ -189,6 +191,9 @@ internal class SagaManualActions(
         } catch (e: Exception) {
             throw IllegalArgumentException("Not a valid output of step '${step.name}' ($type): $e", e)
         }
-        return output to decoded
+        val encoded = serializer.encode(decoded, type)
+        val encodedSize = encoded.utf8Size()
+        require(encodedSize <= config.maxDataBytes) { "The output is $encodedSize bytes encoded, over maxDataBytes (${config.maxDataBytes})" }
+        return encoded to decoded
     }
 }

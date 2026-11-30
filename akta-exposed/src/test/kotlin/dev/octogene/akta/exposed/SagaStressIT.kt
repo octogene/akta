@@ -3,6 +3,7 @@ package dev.octogene.akta.exposed
 import dev.octogene.akta.CheckResult
 import dev.octogene.akta.Idempotency
 import dev.octogene.akta.KotlinxJsonSagaSerializer
+import dev.octogene.akta.OutputNeed
 import dev.octogene.akta.SagaConfig
 import dev.octogene.akta.SagaContext
 import dev.octogene.akta.SagaDefinition
@@ -16,6 +17,7 @@ import dev.octogene.akta.SagaTransactions
 import dev.octogene.akta.SignalResult
 import dev.octogene.akta.SignalStep
 import dev.octogene.akta.StepNotSent
+import dev.octogene.akta.StepProgress
 import dev.octogene.akta.StepRejected
 import dev.octogene.akta.StepStatus
 import dev.octogene.akta.StuckCursor
@@ -223,6 +225,10 @@ class SagaStressIT {
     )
 
     /** About 1 item in 25 per system has a lookup that always throws: its check can never answer. */
+    // Whether markDone takes a value on the saga's current step, as its page says: not when a signal is kept.
+    private suspend fun markDoneTakesValue(engine: SagaEngine, id: Uuid): Boolean =
+        engine.detail(id, historyLimit = 1)?.steps?.firstOrNull { it.progress == StepProgress.CURRENT }?.output?.markDone != OutputNeed.NONE
+
     private fun lookupBroken(system: ExternalSystem, key: String) = Math.floorMod("${system.name}/$key".hashCode(), 25) == 0
     private val undoWeights = mapOf(Undo.OK to 80, Undo.FAILS_BEFORE to 8, Undo.FAILS_AFTER to 7, Undo.CRASH to 5)
     private val lookupWeights = mapOf(Lookup.TRUTH to 80, Lookup.FAILS to 10, Lookup.CANNOT_TELL to 7, Lookup.CRASH to 3)
@@ -653,7 +659,8 @@ class SagaStressIT {
                         "retry" -> engine.retry(id, "operator")
                         "retry(newKey)" -> engine.retry(id, "operator", newKey = true)
                         "markCompensated" -> engine.markCompensated(id, "operator")
-                        "markDone" -> engine.markDone(id, json, "operator")
+                        // As the console does: a value only where the step takes one (none when a signal is kept).
+                        "markDone" -> engine.markDone(id, json.takeIf { markDoneTakesValue(engine, id) }, "operator")
                         "abort(applied)" -> engine.abort(id, "operator", currentStepApplied = true, output = json)
                         else -> engine.abort(id, "operator", currentStepApplied = false)
                     }
