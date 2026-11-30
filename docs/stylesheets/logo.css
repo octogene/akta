@@ -1,0 +1,41 @@
+/* The logo as the console shows it: the icon, in the console's header colour, on a green-blue tile. */
+.md-header__button.md-logo,
+.md-nav__title .md-nav__button.md-logo {
+  display: inline-grid;
+  place-items: center;
+  width: 24px;
+  height: 24px;
+  padding: 0;
+  margin: 0 .2rem;
+  border-radius: 6px;
+  background: linear-gradient(135deg, #7c95ff, #5fcf85);
+  align-self: center;
+}
+
+.md-header__button.md-logo svg,
+.md-header__button.md-logo img,
+.md-nav__title .md-nav__button.md-logo svg,
+.md-nav__title .md-nav__button.md-logo img {
+  width: 18px;
+  height: 18px;
+  fill: #14171c;
+}
+
+/* The drawer shows the logo larger, above the site name. */
+.md-nav__title .md-nav__button.md-logo {
+  width: 48px;
+  height: 48px;
+  border-radius: 12px;
+  margin: 0 0 .4rem;
+}
+
+.md-nav__title .md-nav__button.md-logo svg,
+.md-nav__title .md-nav__button.md-logo img {
+  width: 36px;
+  height: 36px;
+}
+
+/* As the theme does: below this width, the logo is in the drawer, not the header. */
+@media screen and (max-width: 76.234375em) {
+  .md-header__button.md-logo { display: none; }
+}

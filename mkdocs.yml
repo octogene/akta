@@ -67,6 +67,7 @@ markdown_extensions:
 
 extra_css:
   - stylesheets/mermaid.css
+  - stylesheets/logo.css
 
 extra_javascript:
   - path: javascripts/mermaid-init.js
