@@ -156,7 +156,8 @@ class SagaOperationsTest {
                         when (action) {
                             ManualAction.RETRY -> engine.retry(id, "op", runFor = Duration.ZERO)
                             ManualAction.RETRY_WITH_NEW_KEY -> engine.retry(id, "op", newKey = true, runFor = Duration.ZERO)
-                            ManualAction.MARK_DONE -> engine.markDone(id, output, "op", runFor = Duration.ZERO)
+                            // RECORD_FAILED keeps the signal received: markDone uses it, and takes no value.
+                            ManualAction.MARK_DONE -> engine.markDone(id, output.takeIf { type != "RECORD_FAILED" }, "op", runFor = Duration.ZERO)
                             ManualAction.ABORT -> engine.abort(id, "op", currentStepApplied = false, runFor = Duration.ZERO)
                             ManualAction.ABORT_CURRENT_STEP_APPLIED ->
                                 engine.abort(id, "op", currentStepApplied = true, output = output, runFor = Duration.ZERO)
@@ -268,7 +269,7 @@ class SagaOperationsTest {
                 "NULLABLE" to (OutputNeed.OPTIONAL to OutputNeed.OPTIONAL),
                 "SAVED" to (OutputNeed.OPTIONAL to OutputNeed.OPTIONAL),
                 "SIGNAL" to (OutputNeed.REQUIRED to OutputNeed.REQUIRED),         // no value received: give it
-                "SIGNAL_KEPT" to (OutputNeed.OPTIONAL to OutputNeed.REQUIRED),    // markDone uses the signal kept
+                "SIGNAL_KEPT" to (OutputNeed.NONE to OutputNeed.REQUIRED),        // markDone uses the signal kept
             ),
             reported,
         )

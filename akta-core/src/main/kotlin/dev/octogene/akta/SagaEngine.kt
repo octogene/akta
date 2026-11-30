@@ -414,12 +414,14 @@ public class SagaEngine(
     /**
      * The stuck step was found done by hand: move on to the next one. [output] is the step's output as
      * the engine's serializer writes it (JSON for [KotlinxJsonSagaSerializer]), checked against the
-     * step's output type before it is saved. Null keeps the output already saved for the step (after a
+     * step's output type before it is saved. What is saved is the decoded value encoded again by the serializer, as
+     * the step's own output would be: not the text as given. Null keeps the output already saved for the step (after a
      * `RECORD_FAILED`), or means no output.
      *
      * For a signal step, [output] is the signal's value, delivered by hand: it is stored as the step's signal, and
-     * the step's onSignal accepts or rejects it when the saga runs, as for any signal. Null uses the signal the
-     * saga already keeps (after its onSignal failed); one it keeps is never replaced by another value.
+     * the step's onSignal accepts or rejects it when the saga runs, as for any signal. A saga that already keeps the
+     * signal it received (after its onSignal failed) uses it: [output] must then be null, since the signal received
+     * is never replaced.
      */
     public suspend fun markDone(id: Uuid, output: String?, actor: String, runFor: Duration = MANUAL_RUN): SagaRecord =
         manualActions.markDone(id, output, actor, runFor)
