@@ -26,7 +26,7 @@ internal fun guidance(reason: StuckReason, step: String): Pair<String, String> =
             "Fix the cause, then retry. A compensation you did by hand: mark it compensated."
     StuckReason.OUTPUT_UNSTORABLE ->
         "'$step' was called, but its output could not be stored (it cannot be encoded, or is too large)." to
-            "Mark it done with an output that fits, or abort with the current step applied. A retry would call it again."
+            "Mark it done with an output that fits, or abort with the current step applied."
     StuckReason.RECORD_FAILED ->
         "The outcome of '$step' could not be recorded. What it established is kept." to
             "The last error says which action follows, once the cause is fixed."
@@ -71,9 +71,9 @@ internal val ManualAction.label: String
 
 /**
  * Whether [action] may call a step that was applied, and apply it twice: a retry of a step whose outcome is not
- * known (the check cannot tell, or it could not be recorded) or was a success not recorded (its output could not be
- * recorded, or not stored at all). The console outlines it as it does the actions that give up, and [consequence] says
- * why.
+ * known (the check cannot tell, or it could not be recorded) or was a success not recorded. The console outlines it
+ * as it does the actions that give up, and [consequence] says why. A success whose output could not be stored at all
+ * (OUTPUT_UNSTORABLE) is not here: the engine refuses that retry, unless it replays the step with its key.
  */
 internal fun mayApplyTwice(action: ManualAction, saga: SagaRecord, steps: List<SagaStepProgress>?): Boolean {
     if (action != ManualAction.RETRY || saga.state != SagaState.RUNNING) return false
@@ -82,8 +82,6 @@ internal fun mayApplyTwice(action: ManualAction, saga: SagaRecord, steps: List<S
         StuckReason.CANNOT_TELL, StuckReason.CHECK_FAILING -> signal == null
         // A refusal kept: nothing was applied. A signal kept: retry is what uses it.
         StuckReason.RECORD_FAILED -> saga.failureReason == null && signal == null
-        // The call was made. Only an idempotent step whose key was used is replayed, answered with the same output.
-        StuckReason.OUTPUT_UNSTORABLE -> saga.keySince == null
         else -> false
     }
 }
@@ -107,10 +105,7 @@ internal fun consequence(action: ManualAction, saga: SagaRecord, steps: List<Sag
                 "Calls '$current' again, though it SUCCEEDED (its output is saved): it may be applied twice, unless its " +
                     "service recognises the key it was sent. Mark done continues with the saved output instead."
             recordFailed && saga.failureReason != null -> "Calls '$current' again: it was refused, nothing was applied."
-            // The call was made, and succeeded: only its output could not be stored.
-            saga.stuckReason == StuckReason.OUTPUT_UNSTORABLE && saga.keySince == null ->
-                "Calls '$current' again, though it SUCCEEDED (only its output could not be stored): it would be applied " +
-                    "twice. Mark done with an output that fits, or abort with the current step applied, instead."
+            // Allowed only for an idempotent step whose key was used: the engine refuses any other.
             saga.stuckReason == StuckReason.OUTPUT_UNSTORABLE ->
                 "Replays '$current' with its key: its service answers with the same output, which still cannot be stored."
             signal != null -> "Waits for the '$signal' signal again, until the step's timeout: one received meanwhile is used at once."

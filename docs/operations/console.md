@@ -63,7 +63,14 @@ Each read does borrow a database connection, and those connections come from the
 | `/search` | a key's sagas, and at most 20 sagas from a trace, read in one transaction |
 | `/saga/{id}` | the saga, its steps and its latest 200 history entries, in one transaction (`engine.detail`) |
 
-To rule out any effect on the engine, give the console **its own small pool**: a `SagaEngine` built on a second `Database` (and its `ExposedSagaTransactions`), with the same definitions and repository, used only by the console. Two or three connections are plenty.
+To rule out any effect on the engine, give the console **its own small pool**: a `SagaEngine` built on a second `Database` (and its `ExposedSagaTransactions`), used only by the console. Two or three connections are plenty.
+
+!!! warning "Build it as the main engine, except for its pool"
+    That engine runs sagas too: each action commits its change, then runs the saga on, calling steps and recording their outcomes. Give it everything the main one has:
+
+    - **the same `listeners`**: events are reported by the engine that wrote them. Without them, the actions taken from the console, and the steps they run, never reach your metrics and alerts;
+    - **the same `config`** (`callLock`, `settleDelay`, `maxAttempts`…): a saga it runs must be timed, checked and limited as the main engine would;
+    - **the same definitions, repository, serializer and `traceId`**.
 
 ## The JSON API
 

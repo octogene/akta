@@ -17,12 +17,13 @@ stateDiagram-v2
     direction LR
     [*] --> RUNNING : create, in the business transaction
     RUNNING --> RUNNING : step done, next step
-    RUNNING --> FINISHING : last step done
+    RUNNING --> FINISHING : last step done, with onCompleted
     RUNNING --> COMPLETED : last step done, no onCompleted
     RUNNING --> COMPENSATING : step or signal rejected, timeout check found nothing, cancel, abort
-    RUNNING --> FINISHING : the same at the first step, nothing to undo
+    RUNNING --> FINISHING : the same at the first step, nothing to undo, with onFailed
+    RUNNING --> FAILED : the same at the first step, no onFailed
     COMPENSATING --> COMPENSATING : step undone, previous step
-    COMPENSATING --> FINISHING : first step undone
+    COMPENSATING --> FINISHING : first step undone, with onFailed
     COMPENSATING --> FAILED : first step undone, no onFailed
     FINISHING --> COMPLETED : onCompleted ran
     FINISHING --> FAILED : onFailed ran
@@ -56,10 +57,17 @@ stateDiagram-v2
     IN_PROGRESS --> STUCK : cannot tell, too many attempts, output not stored
     STUCK --> READY : manual retry
     READY --> WAITING : signal step, no signal yet
-    WAITING --> READY : signal accepted (next step)
+    WAITING --> READY : signal delivered, onSignal decides at the claim
     WAITING --> CHECKING : timeout, with a check
     WAITING --> STUCK : timeout, without a check
+    CHECKING --> READY : signal step, a signal arrived meanwhile
+    READY --> STUCK : key expired, before a call
+    REPLAYING --> STUCK : key expired, before a replay
+    STUCK --> REPLAYING : manual retry, idempotent step whose key was used
+    STUCK --> CHECKING : manual retry after resume failures, a call may have been made
 ```
+
+Not drawn, as it starts from any status: a saga that cannot be run at all, `maxAttempts` times in a row (data it cannot read, a type or step its pod does not know), stops with `RESUME_FAILING`, and a retry resumes the status it had (`stuck_from`).
 
 ## Who moves a saga
 

@@ -184,6 +184,19 @@ class SagaMachineTest {
     }
 
     @Test
+    fun `a step whose output could not be stored is not called again by a retry, unless it replays with its key`() {
+        val unstorable = stuck(saga(), StuckReason.OUTPUT_UNSTORABLE, "too large")
+        val refused = assertFailsWith<IllegalArgumentException> { machine.retry(unstorable.phase(), newKey = false, now) { false } }
+        assertEquals(true, refused.message?.contains("only its output could not be stored"), refused.message)
+
+        // An idempotent step whose key was used replays it: its service answers with the first result. A new key
+        // would be a new request, applied twice.
+        val keyed = stuck(saga().copy(keySince = now - 1.minutes), StuckReason.OUTPUT_UNSTORABLE, "too large")
+        assertEquals(StepStatus.REPLAYING, idempotentFirst.retry(keyed.phase(), newKey = false, now) { false }.record.stepStatus)
+        assertFailsWith<IllegalArgumentException> { idempotentFirst.retry(keyed.phase(), newKey = true, now) { false } }
+    }
+
+    @Test
     fun `retry after resume failures resumes a waiting signal step with its timeout`() {
         val deadline = now + 30.seconds
         val signalStep = object : SignalStep<Unit, String> {

@@ -255,6 +255,12 @@ internal class SagaMachine(private val config: SagaConfig, private val definitio
         require(!newKey || stepOf(unfinished).idempotency != null) {
             "Step '${stepOf(unfinished).name}' of saga ${saga.id} sends no idempotency key: retry it without newKey"
         }
+        // The call was made, and succeeded: called again, it would be applied twice. Only an idempotent step whose key
+        // was used may be retried, which replays it: its service answers with the same output.
+        require(stuck.reason != StuckReason.OUTPUT_UNSTORABLE || (!newKey && unfinished.key.since != null)) {
+            "Saga ${saga.id} was called, and succeeded: only its output could not be stored. A retry would call it " +
+                "again: markDone with an output that fits, or abort with currentStepApplied = true"
+        }
         require(newKey || stuck.reason != StuckReason.KEY_EXPIRED) {
             "The idempotency key of saga ${saga.id} may be forgotten by its service: confirm the step was not applied, " +
                 "then retry with newKey = true (or markDone, or abort)"
@@ -512,8 +518,9 @@ internal class SagaMachine(private val config: SagaConfig, private val definitio
 
     /**
      * The record of [outcome] (described as [described]) failed, then the outcome alone too, with [error]: the saga
-     * [current] stops (RECORD_FAILED) on the [step] that ran, keeping what the outcome established. [onSignalFailed]:
-     * the error is onSignal's. [signalStored]: whether a signal of a name was received.
+     * [current] stops (RECORD_FAILED) on the [step] that ran, keeping what the outcome established. No user code runs
+     * in a record (a signal stored is consumed in a claim of its own), so [error] is the database's, or a constraint's.
+     * [signalStored]: whether a signal of a name was received.
      */
     fun recordFailed(
         current: Unfinished,
@@ -522,14 +529,12 @@ internal class SagaMachine(private val config: SagaConfig, private val definitio
         outcome: Outcome,
         described: String,
         error: Throwable,
-        onSignalFailed: Boolean,
         now: Instant,
         signalStored: (signal: String) -> Boolean,
     ): Decision {
-        // A signal step's timeout check, whose value or signal is what failed to be recorded (onSignal threw on
-        // it): the value found is stored as the step's signal (a real one stored first wins), so that
-        // retry uses it at once instead of waiting a whole timeout again; a signal received during the check is
-        // stored already. No refusal is kept then: the step got its value. An explicit StepRejected from the
+        // A signal step's timeout check, whose outcome could not be recorded: the value found is stored as the step's
+        // signal (a real one stored first wins), so that retry uses it at once instead of waiting a whole timeout
+        // again; a signal received during the check is stored already. No refusal is kept then: the step got its value. An explicit StepRejected from the
         // check still refuses, as in record().
         val signalStep = (step as? SignalStep<*, *>)?.takeIf { action == Action.CHECK }
         val valueOrSignal = outcome is Outcome.Found || outcome == Outcome.CannotTell ||
@@ -543,9 +548,6 @@ internal class SagaMachine(private val config: SagaConfig, private val definitio
         val then = when {
             signalKept -> "The signal is kept" + (if (outcome is Outcome.Found) " (the value the check found)" else "") +
                 ": fix the cause, then retry, which uses it"
-            onSignalFailed ->
-                "onSignal failed: fix the cause, then retry (a signal received is used; " +
-                    "otherwise the step waits again, then checks), or markDone with the value found"
             else -> when (outcome) {
                 is Outcome.Done -> {
                     effects += Effect.SaveResult(outcome.output)

@@ -226,7 +226,7 @@ Every action goes through `manual()`:
 
 | Action | Allowed on | Becomes |
 |---|---|---|
-| `retry(newKey)` | a stuck saga (`KEY_EXPIRED` needs `newKey`) | `Replaying` for an idempotent step whose key was used; after `RESUME_FAILING`, back as it was (`resumeAs`); else `Ready(now)`, which **executes again without checking** |
+| `retry(newKey)` | a stuck saga (`KEY_EXPIRED` needs `newKey`; `OUTPUT_UNSTORABLE` only replays, with the key used) | `Replaying` for an idempotent step whose key was used; after `RESUME_FAILING`, back as it was (`resumeAs`); else `Ready(now)`, which **executes again without checking** |
 | `markDone(output)` | a stuck forward step with no kept refusal | output checked (`manualOutput`) and saved, then `next()`. On a signal step: stored as the signal, and `onSignal` still decides (`signalByHand`) |
 | `abort(currentStepApplied, output)` | running, not in flight or unknown; or a stuck `onCompleted` | compensate from `i` (applied, with its output saved) or `i - 1` |
 | `markCompensated` | a stuck compensation | `MarkCompensated` + `previousUndo()` |

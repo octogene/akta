@@ -46,7 +46,7 @@ A call that is cut counts as an **unknown outcome**: it may have reached the ext
 
 ## 3. Record
 
-The record locks the row again and checks that the claim is still ours: the step is still `IN_PROGRESS`, at the same index, with the same `locked_until`. If another pod took over after the lock expired, the outcome is dropped and logged as `LATE_RESULT_IGNORED`.
+The record locks the row again and checks that the claim is still ours: the step is still `IN_PROGRESS`, in the same direction (running or compensating), at the same index, for the same call (execute, replay, check or undo), with the same `locked_until`. If another pod took over after the lock expired, the outcome is dropped and logged as `LATE_RESULT_IGNORED`.
 
 It then saves the outcome, the output if there is one, and a `saga_log` entry, and decides what comes next. While the row is locked, it also **claims the next step** if it is due and the caller's deadline has not passed: one transaction instead of two. A two-step saga takes about 4 commits in all, including its creation.
 
