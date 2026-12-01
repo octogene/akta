@@ -75,17 +75,17 @@ StepState                       where the current step is, each with due (= next
 ├── Waiting    signal step, until due (its timeout)
 ├── Checking   outcome unknown: check() at due
 ├── Replaying  outcome unknown, idempotent step: replay with the same key at due
-├── InFlight   a call running: call (EXECUTE / CHECK / COMPENSATE) + lockedUntil
+├── InFlight   a call running: call (EXECUTE / REPLAY / CHECK / COMPENSATE) + lockedUntil
 └── Stuck      waiting for a human: reason, at, from
 ```
 
 - **`SagaPhase.of(record)`** reads a row and checks every rule (`rule(...)`, each with a message naming it). `SagaStore.lock` calls it, so every saga the engine acts on was validated when it was read.
 - **`record()`** writes the phase back: a default row, then each phase sets what it owns. `withStep` spreads a `StepState` over its columns.
-- **`Unfinished.with(...)`** is a `copy` on the interface, so the machine can write `r.with(step = StepState.Ready(now))` without knowing whether the saga runs or compensates.
+- **`Unfinished.with(...)`** is a `copy` on the interface, so the machine can write `saga.with(step = StepState.Ready(now))` without knowing whether the saga runs or compensates.
 - **`failureReason == null` means success**, for `Finishing.ending` and `Finished.state` alike.
 - `Running.refusal` is the one odd field. It holds a `StepRejected` that could not be recorded (`RECORD_FAILED`), kept so that `markDone` refuses the saga and `abort` keeps the refusal as the reason.
 
-Signatures in `SagaMachine` lean on these types. `stuck(r: Unfinished, …)` cannot receive a finished saga, and `Move.Finish` carries a `Finishing`.
+Signatures in `SagaMachine` lean on these types. `stuck(saga: Unfinished, …)` cannot receive a finished saga, and `Move.Finish` carries a `Finishing`.
 
 ## 3. Creating and running: `SagaEngine.create` / `SagaEngine.run`
 
@@ -217,7 +217,7 @@ stateDiagram-v2
 Every action goes through `manual()`:
 
 ```
-① transaction:  lock → change(r, now) → save → log(event, detail, actor) → commit
+① transaction:  lock → change(saga, now) → save → log(event, detail, actor) → commit
 ② then:         if runFor > 0 and machine.canMoveOn → runOn(id, now + runFor)
                    └─ throws → postpone, and the action still returns the saga as committed
 ```

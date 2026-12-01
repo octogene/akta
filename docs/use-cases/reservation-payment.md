@@ -130,7 +130,7 @@ A wrong signal name or value type throws, and so does a saga type this pod does 
 
 === "The event comes twice, or late"
 
-    Only the first signal of a name counts: the second returns `Ignored`. An event after the timeout check decided is also `Ignored`.
+    Only the first signal of a name counts: the second returns `Ignored`. An event after the timeout check decided is also `Ignored`, unless the check could not tell: the saga is stuck on that step, the event is `Stored`, and a `retry` uses it.
 
 === "The customer cancels"
 

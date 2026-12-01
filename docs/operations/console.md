@@ -63,7 +63,7 @@ Each read does borrow a database connection, and those connections come from the
 | `/search` | a key's sagas, and at most 20 sagas from a trace, read in one transaction |
 | `/saga/{id}` | the saga, its steps and its latest 200 history entries, in one transaction (`engine.detail`) |
 
-To rule out any effect on the engine, give the console **its own small pool**: an `SagaEngine` built on a second `Database` (and its `ExposedSagaTransactions`), with the same definitions and repository, used only by the console. Two or three connections are plenty.
+To rule out any effect on the engine, give the console **its own small pool**: a `SagaEngine` built on a second `Database` (and its `ExposedSagaTransactions`), with the same definitions and repository, used only by the console. Two or three connections are plenty.
 
 ## The JSON API
 

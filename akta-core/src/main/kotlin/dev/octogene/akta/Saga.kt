@@ -81,7 +81,8 @@ public class SagaContext<out I>(
     /**
      * The idempotency key of this call, for a service that accepts one: the same for every attempt of
      * the call, on every pod, for the life of the saga (`<saga id>/<step name>/execute`, or `/compensate`
-     * for an undo; a check gets its step's execute key). Only inside execute, check and compensate.
+     * for an undo; a check gets its step's execute key), until an operator asks for a fresh one with
+     * `retry(newKey = true)`, which appends `/<generation>`. Only inside execute, check and compensate.
      */
     public val idempotencyKey: String
         get() = callKey ?: throw IllegalStateException("No idempotency key outside a step's execute, check or compensate")
@@ -224,7 +225,10 @@ public sealed interface SignalResult {
     public data class Delivered(val sagaId: Uuid) : SignalResult
     /** The step does not wait yet (or its timeout check is in flight): kept, used when it waits. */
     public data class Stored(val sagaId: Uuid) : SignalResult
-    /** A signal of that name was already received, or the step is done, or the saga finished: nothing changes. */
+    /**
+     * A signal of that name was already received, or the step is done, the saga compensates or finished, or its
+     * cancellation is pending: nothing changes.
+     */
     public data class Ignored(val sagaId: Uuid) : SignalResult
     /** No saga with that id. */
     public data object NoSaga : SignalResult

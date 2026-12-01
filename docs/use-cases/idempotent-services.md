@@ -24,7 +24,7 @@ Keys prevent duplicates. They do not undo anything or remember where a saga stan
 
 ## The key
 
-The engine derives it from what never changes during a saga, so every pod computes the same one: `<saga id>/<step name>/execute` for every attempt of the call, and `/compensate` for the undo. `idempotencyUuid` gives the same key as a UUID (version 5), for services that want one. It holds no saga data, and may be logged.
+The engine derives it from what never changes during a saga, so every pod computes the same one: `<saga id>/<step name>/execute` for every attempt of the call, and `/compensate` for the undo. Only `retry(id, actor, newKey = true)` changes it, appending a generation (`…/execute/1`). `idempotencyUuid` gives the same key as a UUID (version 5), for services that want one. It holds no saga data, and may be logged.
 
 ## Rules that keep it safe
 
