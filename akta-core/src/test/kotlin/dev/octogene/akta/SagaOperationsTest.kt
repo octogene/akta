@@ -358,11 +358,17 @@ class SagaOperationsTest {
         val ids = listOf(early) + sameInstant.sorted()
 
         val first = runBlocking { engine.findStuck(limit = 2) }
-        val second = runBlocking { engine.findStuck(limit = 2, after = StuckCursor.after(first.last())) }
+        // As text, the way a page passes it on: read back as the same cursor.
+        val cursor = StuckCursor.parse(StuckCursor.after(first.last()).toString())
+        assertEquals(StuckCursor.after(first.last()), cursor)
+        val second = runBlocking { engine.findStuck(limit = 2, after = cursor) }
         val third = runBlocking { engine.findStuck(limit = 2, after = StuckCursor.after(second.last())) }
 
         assertEquals(ids, (first + second + third).map { it.id })
         assertEquals(ids - sameInstant[1], runBlocking { engine.findStuck(types = listOf("A")) }.map { it.id })
+        for (text in listOf("", "nonsense", "2026-11-22T10:00:00Z", "2026-11-22T10:00:00Z_not-an-id")) {
+            assertFailsWith<IllegalArgumentException>(text) { StuckCursor.parse(text) }
+        }
     }
 
     @Test

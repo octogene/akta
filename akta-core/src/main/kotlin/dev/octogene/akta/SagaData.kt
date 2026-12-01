@@ -82,6 +82,9 @@ internal fun KType.displayName(): String {
     return name + arguments + if (isMarkedNullable) "?" else ""
 }
 
+/** The refusal of a saga type this engine was not given: the same words wherever a type is looked up. */
+internal fun unknownType(type: String): Nothing = throw IllegalArgumentException("Unknown saga type: $type")
+
 /** Errors the JVM cannot recover from (out of memory, stack overflow): never caught. */
 internal fun Throwable.isFatal(): Boolean = this is VirtualMachineError
 

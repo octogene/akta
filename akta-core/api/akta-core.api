@@ -681,6 +681,7 @@ public final class dev/octogene/akta/StuckCursor {
 
 public final class dev/octogene/akta/StuckCursor$Companion {
 	public final fun after (Ldev/octogene/akta/SagaRecord;)Ldev/octogene/akta/StuckCursor;
+	public final fun parse (Ljava/lang/String;)Ldev/octogene/akta/StuckCursor;
 }
 
 public final class dev/octogene/akta/StuckReason : java/lang/Enum {

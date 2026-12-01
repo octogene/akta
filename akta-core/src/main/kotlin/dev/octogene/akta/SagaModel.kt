@@ -182,12 +182,29 @@ public enum class CallAction {
     COMPENSATE,
 }
 
-/** Where [SagaEngine.findStuck] continues: after this saga. */
+/**
+ * Where [SagaEngine.findStuck] continues: after this saga. As text (a page's link, an API's `next`), it is
+ * [toString], which [parse] reads back.
+ */
 public data class StuckCursor(val stuckAt: Instant, val id: Uuid) {
+    /** The cursor as text, `<stuckAt>_<id>`: opaque to whoever passes it back, for [parse]. */
+    override fun toString(): String = "${stuckAt}_$id"
+
     public companion object {
         /** The cursor after [record], the last stuck saga of a page. */
         public fun after(record: SagaRecord): StuckCursor =
             StuckCursor(checkNotNull(record.stuckAt) { "Saga ${record.id} is not stuck" }, record.id)
+
+        /** The cursor [text] was written as by [toString]. Throws IllegalArgumentException for any other text. */
+        public fun parse(text: String): StuckCursor {
+            val at = text.substringBefore('_')
+            val id = text.substringAfter('_', missingDelimiterValue = "")
+            return try {
+                StuckCursor(Instant.parse(at), Uuid.parse(id))
+            } catch (e: IllegalArgumentException) {
+                throw IllegalArgumentException("Not a stuck cursor: $text", e)
+            }
+        }
     }
 }
 

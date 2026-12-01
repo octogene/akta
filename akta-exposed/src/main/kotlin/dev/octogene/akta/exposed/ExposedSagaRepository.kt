@@ -298,7 +298,7 @@ public class ExposedSagaRepository : SagaRepository {
             .forUpdate(ForUpdateOption.PostgreSQL.ForUpdate(ForUpdateOption.PostgreSQL.MODE.SKIP_LOCKED))
             .map { it[SagaTable.id] }
         if (ids.isEmpty()) return 0
-        // Children first: saga_log and saga_step_result reference saga.
+        // Children first: saga_log, saga_signal and saga_step_result reference saga.
         SagaLogTable.deleteWhere { SagaLogTable.sagaId inList ids }
         SagaSignalTable.deleteWhere { SagaSignalTable.sagaId inList ids }
         SagaStepResultTable.deleteWhere { SagaStepResultTable.sagaId inList ids }
