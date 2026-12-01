@@ -222,7 +222,7 @@ public class SagaEngine(
         } catch (e: Throwable) {
             if (e is CancellationException || e.isFatal()) throw e
             // Report e, not error: e is what stopped the outcome alone from being recorded. The first failure may
-            // have been a passing one (a database error before onSignal ever ran).
+            // have been a passing one, or the claim of the next step alone.
             Cycle.Rest(store.tx { recordFailed(work, outcome, e) })
         }
 
@@ -403,6 +403,9 @@ public class SagaEngine(
      * remembers the key. [newKey] sends a fresh key instead: only once you have confirmed in the service that
      * the step was not applied (after [StuckReason.KEY_EXPIRED], or when the service keeps answering a failure
      * it remembered for the old key).
+     *
+     * Refused after [StuckReason.OUTPUT_UNSTORABLE]: the call was made, and would be applied twice. Except for an
+     * idempotent step whose key was used, which replays, without [newKey].
      *
      * After [StuckReason.RESUME_FAILING] the step itself was not at fault: it resumes as it was
      * ([SagaRecord.stuckFrom]), its attempts kept. A step that may have been called is checked first (or replayed
@@ -766,7 +769,7 @@ public class SagaEngine(
         }
         current as SagaPhase.Unfinished                       // still claimed: its call is in flight
         val decision = machine.recordFailed(
-            current, work.step, work.action, outcome, describe(work, outcome), error, onSignalFailed = error is SignalFailed, now,
+            current, work.step, work.action, outcome, describe(work, outcome), error, now,
         ) { signal -> repository.signal(current.id, signal) != null }
         store.write(decision.effects, current, now) { work.step.name }
         val blocked = decision.saga

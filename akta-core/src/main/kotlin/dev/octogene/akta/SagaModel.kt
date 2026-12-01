@@ -54,7 +54,10 @@ public enum class StuckReason {
     CHECK_FAILING,
     /** [SagaConfig.maxAttempts] reached (not sent, re-executed, failing compensations…). Fix the cause, then `retry`. */
     TOO_MANY_ATTEMPTS,
-    /** The call was made, but its output could not be encoded or is too large. `markDone` with the output, or `abort`. */
+    /**
+     * The call was made, but its output could not be encoded or is too large. `markDone` with the output, or `abort`.
+     * `retry` is refused: it would call the step again (an idempotent step whose key was used replays instead).
+     */
     OUTPUT_UNSTORABLE,
     /**
      * The outcome could not be recorded (onSignal threw, a constraint or the database failed). What it established is kept, and
@@ -269,7 +272,8 @@ public object SagaEvents {
     /*
      * Outcomes of a call are logged as "<action>:<outcome>":
      *   EXECUTE:Done, EXECUTE:Rejected, EXECUTE:NotSent, EXECUTE:Unknown,
-     *   CHECK:Done, CHECK:NotDone, CHECK:CannotTell, CHECK:CheckFailed,
+     *   CHECK:Done, CHECK:NotDone, CHECK:CannotTell, CHECK:CheckFailed, CHECK:Rejected (the check found the call
+     *   refused, or a signal step's timeout check found nothing: the saga compensates),
      *   COMPENSATE:Compensated, COMPENSATE:CompensationFailed,
      *   EXECUTE:OutputUnstorable, CHECK:OutputUnstorable (the call was made but its output could not be
      *   encoded, or is over SagaConfig.maxDataBytes: the step is STUCK).
@@ -405,8 +409,9 @@ public data class SagaConfig(
     /** Wait before a new check when the check itself failed. */
     val checkRetryDelay: Duration = 1.minutes,
     /**
-     * Calls of one step (executions or compensations), consecutive failed checks, and consecutive failures to
-     * run the saga at all (`RESUME_FAILED`), before it becomes STUCK.
+     * Calls of one step (executions or compensations), consecutive failed checks, consecutive failures to run the
+     * saga at all (`RESUME_FAILED`), and consecutive failures of its `onCompleted` or `onFailed` hook, before it
+     * becomes STUCK.
      */
     val maxAttempts: Int = 10,
     val maxBackoff: Duration = 1.hours,

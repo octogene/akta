@@ -206,7 +206,7 @@ class SagaConsoleTest {
     }
 
     @Test
-    fun `retry warns, and is outlined, when the step may have been applied`() {
+    fun `retry warns, and is outlined, when the step may have been applied, and is not offered when it was`() {
         // The ledger's entry posted, then its outcome not recorded: the first two writes of its output fail, the third
         // (the saga stopped) gets through. RECORD_FAILED, the output saved.
         val ledger = saga("LEDGER") {
@@ -237,7 +237,7 @@ class SagaConsoleTest {
             assertTrue("button danger" in retry, retry)
             assertTrue("though it SUCCEEDED" in retry.substringAfter("hx-confirm=").substringBefore("hx-disabled-elt"), retry)
         }
-        // The call was made, its output too large to store: a retry would call it again.
+        // The call was made, its output too large to store: a retry would call it again, so it is not offered.
         val export = saga("EXPORT") { step<String>("export") { execute { "x".repeat(100) } } }
         val small = SagaEngine(
             InMemorySagaTransactions(repository), repository, listOf(export), KotlinxJsonSagaSerializer(), SagaConfig(maxDataBytes = 10),
@@ -250,10 +250,9 @@ class SagaConsoleTest {
         assertEquals(StuckReason.OUTPUT_UNSTORABLE, runBlocking { small.find(tooBig) }!!.stuckReason)
         testApplication {
             routing { route("/admin/console") { sagaConsole(small, actor = { "alice" }) } }
-            val retry = client.get("/admin/console/saga/$tooBig").bodyAsText()
-                .substringAfter("""hx-post="/admin/console/saga/$tooBig/retry"""").substringBefore("</form>")
-            assertTrue("though it SUCCEEDED (only its output could not be stored): it would be applied twice" in retry, retry)
-            assertTrue("button danger" in retry, retry)
+            val text = client.get("/admin/console/saga/$tooBig").bodyAsText()
+            assertFalse("""hx-post="/admin/console/saga/$tooBig/retry"""" in text, text)
+            assertTrue("only its output could not be stored. A retry would call it again" in text, text)
         }
         // A step that kept failing was never applied: its retry is the ordinary one.
         console {

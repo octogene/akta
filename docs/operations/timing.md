@@ -119,7 +119,7 @@ unknown outcome ──settleDelay──▶ check ──┬─ done     → next 
 | `checkRetryDelay` | 1 min | The shortest wait before checking again, after a failed check |
 | backoff | 1, 2, 4… min | The wait before retrying a call that failed (`StepNotSent`, an idempotent replay, an undo): `2^(attempts − 1)` minutes, capped at `maxBackoff` |
 | `maxBackoff` | 1 h | The longest wait between two attempts |
-| `maxAttempts` | 10 | Calls of one step, failed checks in a row, or failed runs in a row, before `STUCK` |
+| `maxAttempts` | 10 | Calls of one step, failed checks in a row, failed runs in a row, or failed hooks in a row, before `STUCK` |
 
 ### `settleDelay`: the one value that's unsafe when too small
 

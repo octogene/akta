@@ -646,7 +646,7 @@ class SagaStressIT {
                     // A compensation stuck while its effect is already gone (removed, then the undo failed): done by hand.
                     state == SagaState.COMPENSATING -> if (truth == null && dice.chance(0.6)) "markCompensated" else "retry"
                     truth is PaymentEvent && !truth.succeeded -> "abort"   // declined: the saga gives up
-                    // onSignal or a hook threw on a signal: kept, and used by retry once "fixed".
+                    // onSignal threw on a signal: kept, and used by retry once "fixed".
                     step is EventWait && saga.stuckReason == StuckReason.RECORD_FAILED && dice.chance(0.6) -> "retry"
                     // The key may be forgotten: not applied → a fresh key; applied → as any applied step, below.
                     saga.stuckReason == StuckReason.KEY_EXPIRED && truth == null -> "retry(newKey)"
