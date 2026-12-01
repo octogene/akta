@@ -100,7 +100,7 @@ A saga's **input is never in a response**, nor any step output: they may hold pe
 
 ## Acting
 
-Each action is the engine method of the same name: read [Stuck sagas](stuck-sagas.md) for when to use which. Each answers with the saga after the action. The engine runs the saga on at once, so the answer can take up to 10 seconds when it calls external systems.
+Each action is the engine method of the same name: read [Stuck sagas](stuck-sagas.md) for when to use which. Each answers with the saga after the action. The engine runs the saga on at once, so the answer can take up to 10 seconds when it calls external systems, plus up to `callLock` for a call started just before.
 
 | Request | Body | Engine call |
 |---|---|---|

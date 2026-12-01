@@ -33,7 +33,10 @@ public data class SagaView(
     val lockedUntil: String?,
     /** The latest problem: why the current step is retried, checked or stuck. */
     val lastError: String?,
-    /** Why the saga compensates, or failed. Never overwritten. */
+    /**
+     * Why the saga compensates, or failed: never overwritten, unlike lastError. On a running saga stuck with
+     * RECORD_FAILED, the refusal it could not record, until a retry calls the step again.
+     */
     val failureReason: String?,
     val stuckReason: String?,
     val stuckAt: String?,

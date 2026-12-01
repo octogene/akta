@@ -52,7 +52,7 @@ At the timeout, the recovery job claims the step (`WAIT_TIMED_OUT` in the histor
 | A check that finds a value | It is stored as the signal, then consumed through `onSignal` like one |
 | A check that finds nothing | The saga compensates |
 | A check that cannot tell | The saga stops (`CANNOT_TELL`) |
-| No check | The saga stops (`NO_SIGNAL`). A human delivers the event by hand, then `retry` waits again |
+| No check | The saga stops (`NO_SIGNAL`). A human delivers the event by hand (`signal`), then `retry` uses it at once; or `markDone` with its value |
 
 **A signal received after the timeout still counts**, until the saga moves on. The timeout is a fallback for an event that may be lost, not a deadline:
 

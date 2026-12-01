@@ -50,7 +50,7 @@ The engine never replays a call blindly, but a duplicate can still happen when:
 
 === "Operations"
 
-    - No admin screen in the library: it gives the reads and the actions, the application exposes them.
+    - The admin API (`akta-ktor`) and the console (`akta-ktor-console`) are Ktor only. On another framework, the engine gives the same reads and actions, for the application to expose.
     - Listener events are at most once: a crash right after a commit loses them.
     - A database outage postpones a whole `resumeDue` batch by `resumeFailureDelay`.
     - Retention deletes history for good.
