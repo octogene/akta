@@ -237,6 +237,24 @@ class SagaConsoleTest {
             assertTrue("button danger" in retry, retry)
             assertTrue("though it SUCCEEDED" in retry.substringAfter("hx-confirm=").substringBefore("hx-disabled-elt"), retry)
         }
+        // The call was made, its output too large to store: a retry would call it again.
+        val export = saga("EXPORT") { step<String>("export") { execute { "x".repeat(100) } } }
+        val small = SagaEngine(
+            InMemorySagaTransactions(repository), repository, listOf(export), KotlinxJsonSagaSerializer(), SagaConfig(maxDataBytes = 10),
+        )
+        val tooBig = runBlocking {
+            val id = InMemorySagaTransactions(repository).inTransaction { small.create(export, "export-1") }
+            small.run(id, Clock.System.now() + 10.seconds)
+            id
+        }
+        assertEquals(StuckReason.OUTPUT_UNSTORABLE, runBlocking { small.find(tooBig) }!!.stuckReason)
+        testApplication {
+            routing { route("/admin/console") { sagaConsole(small, actor = { "alice" }) } }
+            val retry = client.get("/admin/console/saga/$tooBig").bodyAsText()
+                .substringAfter("""hx-post="/admin/console/saga/$tooBig/retry"""").substringBefore("</form>")
+            assertTrue("though it SUCCEEDED (only its output could not be stored): it would be applied twice" in retry, retry)
+            assertTrue("button danger" in retry, retry)
+        }
         // A step that kept failing was never applied: its retry is the ordinary one.
         console {
             val stuckId = stuck("item-plain-retry")
