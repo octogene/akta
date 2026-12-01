@@ -103,7 +103,7 @@ internal sealed interface Claim {
  */
 internal class SagaMachine(private val config: SagaConfig, private val definitions: (type: String) -> SagaDefinition<*>?) {
     private fun definition(type: String): SagaDefinition<*> =
-        definitions(type) ?: throw IllegalArgumentException("Unknown saga type: $type")
+        definitions(type) ?: unknownType(type)
 
     /** The step [saga] is on. Throws for a type this engine does not know, or a step its definition no longer has. */
     private fun stepOf(saga: SagaPhase): SagaStep<*, *> = definition(saga.type).existingStep(saga.stepIndex)
@@ -626,7 +626,7 @@ internal class SagaMachine(private val config: SagaConfig, private val definitio
     /** A finishing saga whose hook is about to run: COMPLETED or FAILED, as the hook will see it. */
     fun finished(saga: Finishing): Finished =
         Finished(
-            saga.identity, saga.stepIndex, saga.attempts, lastDue = saga.due, saga.cancellation,
+            saga.identity, saga.stepIndex, saga.attempts, lastDue = saga.due, cancellation = saga.cancellation,
             lastError = if (saga.failureReason == null) null else saga.lastError, failureReason = saga.failureReason,
         )
 
@@ -698,13 +698,17 @@ internal class SagaMachine(private val config: SagaConfig, private val definitio
         check(saga is Running) { "Saga ${saga.id} is ${saga.state}: only a running saga moves on" }
         if (saga.cancellation != null) return startCompensation(saga, saga.stepIndex, cancelled(saga), now)
         val index = saga.stepIndex + 1
-        return if (index == stepCount && hooks(saga.type).completed) {
-            Finishing(saga.identity, saga.stepIndex, StepState.Ready(now), attempts = 0, resumeFailures = 0, null, null, failureReason = null)
-        } else if (index == stepCount) {
-            Finished(saga.identity, saga.stepIndex, saga.attempts, lastDue = saga.due, cancellation = null, lastError = null, failureReason = null)
-        } else {
-            Running(
-                saga.identity, index, StepState.Ready(now), attempts = 0, checkFailures = 0, resumeFailures = 0,
+        return when {
+            index == stepCount && hooks(saga.type).completed -> Finishing(
+                saga.identity, saga.stepIndex, step = StepState.Ready(now), attempts = 0, resumeFailures = 0,
+                cancellation = null, lastError = null, failureReason = null,
+            )
+            index == stepCount -> Finished(
+                saga.identity, saga.stepIndex, saga.attempts, lastDue = saga.due,
+                cancellation = null, lastError = null, failureReason = null,
+            )
+            else -> Running(
+                saga.identity, index, step = StepState.Ready(now), attempts = 0, checkFailures = 0, resumeFailures = 0,
                 key = KeyState(since = null, generation = 0), cancellation = null, lastError = null, refusal = null,
                 stepName = nameOf(saga.type, index),
             )
@@ -735,18 +739,19 @@ internal class SagaMachine(private val config: SagaConfig, private val definitio
      * FINISHING if the saga has an onFailed hook, else FAILED, keeping what it was doing last and its last error.
      */
     private fun compensateFrom(saga: Unfinished, index: Int, now: Instant, failureReason: String): SagaPhase =
-        if (index < 0 && hooks(saga.type).failed) {
-            Finishing(
-                saga.identity, saga.stepIndex, StepState.Ready(now), attempts = 0, resumeFailures = 0, saga.cancellation, saga.lastError,
-                failureReason,
+        when {
+            index < 0 && hooks(saga.type).failed -> Finishing(
+                saga.identity, saga.stepIndex, step = StepState.Ready(now), attempts = 0, resumeFailures = 0,
+                cancellation = saga.cancellation, lastError = saga.lastError, failureReason = failureReason,
             )
-        } else if (index < 0) {
-            Finished(saga.identity, saga.stepIndex, saga.attempts, lastDue = saga.due, saga.cancellation, saga.lastError, failureReason)
-        } else {
-            Compensating(
-                saga.identity, index, StepState.Ready(now), attempts = 0, checkFailures = 0, resumeFailures = 0,
-                key = KeyState(since = null, generation = 0), saga.cancellation, saga.lastError, failureReason,
-                stepName = nameOf(saga.type, index),
+            index < 0 -> Finished(
+                saga.identity, saga.stepIndex, saga.attempts, lastDue = saga.due,
+                cancellation = saga.cancellation, lastError = saga.lastError, failureReason = failureReason,
+            )
+            else -> Compensating(
+                saga.identity, index, step = StepState.Ready(now), attempts = 0, checkFailures = 0, resumeFailures = 0,
+                key = KeyState(since = null, generation = 0), cancellation = saga.cancellation, lastError = saga.lastError,
+                failureReason = failureReason, stepName = nameOf(saga.type, index),
             )
         }
 

@@ -180,14 +180,7 @@ public class StepBuilder<I, O> @PublishedApi internal constructor(
      */
     public fun checkByLookup(lookup: suspend SagaContext<I>.() -> List<O>) {
         once("check")
-        checkBlock = {
-            val found = lookup()
-            when (found.size) {
-                0 -> CheckResult.NotDone
-                1 -> CheckResult.Done(found.single())
-                else -> CheckResult.CannotTell
-            }
-        }
+        checkBlock = lookupCheck(lookup)
     }
 
     /**
@@ -261,14 +254,7 @@ public class SignalStepBuilder<I, S> @PublishedApi internal constructor(
     /** At the timeout, looks the value up: none means rejected, one means accepted, several means cannot tell. */
     public fun checkByLookup(lookup: suspend SagaContext<I>.() -> List<S>) {
         once("check")
-        checkBlock = {
-            val found = lookup()
-            when (found.size) {
-                0 -> CheckResult.NotDone
-                1 -> CheckResult.Done(found.single())
-                else -> CheckResult.CannotTell
-            }
-        }
+        checkBlock = lookupCheck(lookup)
     }
 
     /** What `saga_log` records about the value: an identifier, never personal data. Default: nothing. */
@@ -299,5 +285,15 @@ public class SignalStepBuilder<I, S> @PublishedApi internal constructor(
             override fun describe(output: S): String? = describeBlock(output)
             override fun toString() = "SignalStep($stepName, signal=$signalName)"
         }
+    }
+}
+
+/** A check from a lookup: no match is not done, one is done (it becomes the output), several cannot tell. */
+private fun <I, O> lookupCheck(lookup: suspend SagaContext<I>.() -> List<O>): suspend SagaContext<I>.() -> CheckResult<O> = {
+    val found = lookup()
+    when (found.size) {
+        0 -> CheckResult.NotDone
+        1 -> CheckResult.Done(found.single())
+        else -> CheckResult.CannotTell
     }
 }

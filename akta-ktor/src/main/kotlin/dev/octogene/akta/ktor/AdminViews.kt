@@ -1,5 +1,7 @@
 package dev.octogene.akta.ktor
 
+import dev.octogene.akta.ManualActionCheck
+import dev.octogene.akta.SagaDetail
 import dev.octogene.akta.SagaEngine
 import dev.octogene.akta.SagaLogEntry
 import dev.octogene.akta.SagaRecord
@@ -167,7 +169,13 @@ public data class CancelRequest(val reason: String)
 
 // ---- Mapping -----------------------------------------------------------------------------
 
-internal fun SagaRecord.toView(engine: SagaEngine, steps: List<SagaStepProgress>? = null) = SagaView(
+/** The saga with its actions, as the engine reports them now, and its [steps] if read. */
+internal fun SagaRecord.toView(engine: SagaEngine, steps: List<SagaStepProgress>? = null) = toView(engine.actions(this), steps)
+
+/** The saga as its detail was read: its actions and steps from the same transaction. */
+internal fun SagaDetail.toView() = saga.toView(actions, steps)
+
+private fun SagaRecord.toView(actions: List<ManualActionCheck>, steps: List<SagaStepProgress>?) = SagaView(
     id = id.toString(), type = type, key = key, state = state.name, stepIndex = stepIndex,
     stepStatus = stepStatus.name, callAction = callAction?.name, attempts = attempts, checkFailures = checkFailures,
     resumeFailures = resumeFailures, nextAttemptAt = nextAttemptAt.toString(), lockedUntil = lockedUntil?.toString(),
@@ -175,7 +183,7 @@ internal fun SagaRecord.toView(engine: SagaEngine, steps: List<SagaStepProgress>
     stuckAt = stuckAt?.toString(), stuckFrom = stuckFrom?.name, cancelRequestedAt = cancelRequestedAt?.toString(),
     cancelReason = cancelReason, keySince = keySince?.toString(), keyGeneration = keyGeneration,
     traceparent = traceparent, createdAt = createdAt.toString(),
-    actions = engine.actions(this).map { ActionView(it.action.name, it.allowed, it.refusal) },
+    actions = actions.map { ActionView(it.action.name, it.allowed, it.refusal) },
     steps = steps?.map { step ->
         val output = step.output?.let { OutputView(it.type, it.markDone.name, it.abort.name, it.saved, it.signal, it.signalKept) }
         StepView(step.index, step.name, step.progress.name, step.ref, step.doneAt?.toString(), step.compensatedAt?.toString(), output)

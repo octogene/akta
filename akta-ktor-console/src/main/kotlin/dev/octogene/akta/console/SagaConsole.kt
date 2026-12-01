@@ -96,7 +96,7 @@ public fun Route.sagaConsole(engine: SagaEngine, actor: ((ApplicationCall) -> St
         val base = call.base(depth = 1)
         val after = call.request.queryParameters["after"]?.let { parseCursor(it) ?: return@get call.badRequest(base, "Not a page cursor: $it") }
         val sagas = engine.findStuck(QUEUE_PAGE, after = after)
-        val next = sagas.takeIf { it.size == QUEUE_PAGE }?.last()?.let { "${it.stuckAt}_${it.id}" }
+        val next = sagas.takeIf { it.size == QUEUE_PAGE }?.last()?.let { StuckCursor.after(it).toString() }
         call.html(page(base, "Stuck sagas", Section.STUCK) { queue(base, sagas, next, now()) })
     }
     get("search") {
@@ -188,9 +188,8 @@ private fun ApplicationCall.sagaId(): Uuid? = try {
     null
 }
 
-@OptIn(ExperimentalUuidApi::class)
 private fun parseCursor(text: String): StuckCursor? = try {
-    StuckCursor(Instant.parse(text.substringBefore('_')), Uuid.parse(text.substringAfter('_')))
+    StuckCursor.parse(text)
 } catch (_: IllegalArgumentException) {
     null
 }

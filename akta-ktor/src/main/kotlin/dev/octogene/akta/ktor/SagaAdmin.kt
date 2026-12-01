@@ -77,7 +77,7 @@ public fun Route.sagaAdminRead(engine: SagaEngine) {
         call.answer {
             val limit = call.limit(default = 50)
             val page = engine.findStuck(limit, call.types(), call.request.queryParameters["after"]?.let(::parseCursor))
-            StuckPage(page.map { it.toView(engine) }, next = page.takeIf { it.size == limit }?.last()?.let(::cursorOf))
+            StuckPage(page.map { it.toView(engine) }, next = page.takeIf { it.size == limit }?.last()?.let { StuckCursor.after(it).toString() })
         }
     }
     get("by-key") {
@@ -93,7 +93,7 @@ public fun Route.sagaAdminRead(engine: SagaEngine) {
         call.answer {
             val id = call.sagaId()
             val detail = engine.detail(id, historyLimit = 1) ?: throw NoSuchElementException("Saga $id not found")
-            detail.saga.toView(engine, detail.steps)
+            detail.toView()
         }
     }
     get("{id}/history") {
@@ -246,17 +246,10 @@ private suspend inline fun <reified T : Any> ApplicationCall.body(default: T?): 
     }
 }
 
-/** The cursor after [record]: its stuckAt and id. Opaque to clients. */
-@OptIn(ExperimentalUuidApi::class)
-private fun cursorOf(record: SagaRecord): String = "${record.stuckAt}_${record.id}"
-
-@OptIn(ExperimentalUuidApi::class)
-private fun parseCursor(text: String): StuckCursor {
-    val at = text.substringBefore('_')
-    val id = text.substringAfter('_', missingDelimiterValue = "")
-    return try {
-        StuckCursor(Instant.parse(at), Uuid.parse(id))
+/** A page's `after`: the `next` of the one before. */
+private fun parseCursor(text: String): StuckCursor =
+    try {
+        StuckCursor.parse(text)
     } catch (e: IllegalArgumentException) {
         throw BadRequest("Not a cursor: $text", e)
     }
-}

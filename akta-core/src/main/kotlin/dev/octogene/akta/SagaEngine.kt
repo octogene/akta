@@ -906,5 +906,5 @@ public class SagaEngine(
         store.log(work.saga.id, work.saga.stepIndex, work.step.name, event, detail, now, work.trace)
 
     private fun definition(type: String): AnyDefinition =
-        definitions[type] ?: throw IllegalArgumentException("Unknown saga type: $type")
+        definitions[type] ?: unknownType(type)
 }

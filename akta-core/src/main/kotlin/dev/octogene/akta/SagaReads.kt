@@ -133,5 +133,5 @@ internal class SagaReads(
     }
 
     private fun definition(type: String): AnyDefinition =
-        definitions[type] ?: throw IllegalArgumentException("Unknown saga type: $type")
+        definitions[type] ?: unknownType(type)
 }

@@ -148,14 +148,14 @@ public class InMemorySagaRepository : SagaRepository {
             .filter { after == null || it.stuckAt!! > after.stuckAt || (it.stuckAt == after.stuckAt && it.id > after.id) }
             .take(limit)
 
-    // By time, then in the order written, like the database's (at, id): sortedBy is stable, and
-    // logEntries is in the order written.
     override fun findByKey(key: String, limit: Int): List<SagaRecord> =
         sagas.values.filter { it.key == key }
             // The unfinished one first, whatever the clocks of the pods that created them say.
             .sortedWith(compareBy<SagaRecord> { it.state.isFinished }.thenByDescending { it.createdAt }.thenByDescending { it.id })
             .take(limit)
 
+    // By time, then in the order written, like the database's (at, id): sortedBy is stable, and
+    // logEntries is in the order written.
     override fun history(sagaId: Uuid): List<SagaLogEntry> =
         logEntries.filter { it.sagaId == sagaId }.sortedBy { it.at }
 
