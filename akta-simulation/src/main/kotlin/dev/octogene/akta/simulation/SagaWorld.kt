@@ -1,11 +1,8 @@
 package dev.octogene.akta.simulation
 
-import dev.octogene.akta.CheckResult
-import dev.octogene.akta.Idempotency
 import dev.octogene.akta.KotlinxJsonSagaSerializer
 import dev.octogene.akta.OutputNeed
 import dev.octogene.akta.SagaConfig
-import dev.octogene.akta.SagaContext
 import dev.octogene.akta.SagaDefinition
 import dev.octogene.akta.SagaEngine
 import dev.octogene.akta.SagaEvent
@@ -18,37 +15,20 @@ import dev.octogene.akta.SagaState
 import dev.octogene.akta.SagaStep
 import dev.octogene.akta.SagaTransactions
 import dev.octogene.akta.SignalResult
-import dev.octogene.akta.SignalStep
-import dev.octogene.akta.StepNotSent
 import dev.octogene.akta.StepProgress
-import dev.octogene.akta.StepRejected
 import dev.octogene.akta.StepResultRecord
-import dev.octogene.akta.StepStatus
 import dev.octogene.akta.StuckCursor
 import dev.octogene.akta.StuckReason
-import kotlinx.coroutines.CoroutineScope
-import kotlinx.coroutines.Job
-import kotlinx.coroutines.cancel
 import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.coroutineScope
-import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
-import kotlinx.coroutines.job
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Semaphore
-import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
-import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
-import java.io.IOException
-import java.sql.SQLException
-import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.ConcurrentLinkedQueue
 import java.util.concurrent.CopyOnWriteArrayList
-import java.util.concurrent.atomic.AtomicInteger
-import kotlin.coroutines.AbstractCoroutineContextElement
-import kotlin.coroutines.CoroutineContext
 import kotlin.coroutines.cancellation.CancellationException
 import kotlin.reflect.typeOf
 import kotlin.time.Clock
@@ -94,14 +74,15 @@ data class Item(val status: String, val hookRuns: Int = 0)
  * Many sagas, several pods resuming them, an operator resolving the stuck ones from what the external systems hold,
  * a listener delivering providers' events (early, late, twice or never), customers cancelling, and everything failing
  * at random: rejections, requests not sent, lost requests and responses, calls outliving their lock, failing checks
- * and compensations, throwing hooks and onSignal, database failures, and pods dying mid-call.
+ * and compensations, throwing hooks and onSignal, database failures, and pods dying mid-call (see WorldSystems.kt,
+ * and [Odds] for how often).
  *
  * Every choice comes from [choices]. Run on one thread in virtual time and in memory ([SagaSimulation]), the same
  * choices replay the same run exactly; run on several threads against PostgreSQL (SagaStressIT), it explores the
  * database's interleavings too, and a seed reproduces the mix of failures, not the run.
  *
  * The external systems record the truth: what was really applied. At the end, every invariant is checked against it
- * ([result]). A new failure, step shape or invariant added here is covered by both.
+ * ([result], [Invariants]). A new failure, step shape or invariant added here is covered by both.
  */
 class SagaWorld(
     choices: Choices,
@@ -109,7 +90,8 @@ class SagaWorld(
     private val podCount: Int,
     private val db: WorldDatabase,
 ) {
-    private val dice = Dice(choices)
+    private val world = WorldContext(Dice(choices))
+    private val dice = world.dice
 
     private val config = SagaConfig(
         callLock = 1.seconds,
@@ -119,10 +101,6 @@ class SagaWorld(
         maxBackoff = 200.milliseconds,
         resumeFailureDelay = 300.milliseconds,
     )
-
-    private val violations = ConcurrentLinkedQueue<String>()
-    private val counters = ConcurrentHashMap<String, AtomicInteger>()
-    private fun count(what: String) = counters.computeIfAbsent(what) { AtomicInteger() }.incrementAndGet()
 
     /** Every event the listeners were told about, from every engine. */
     private val reported = ConcurrentLinkedQueue<SagaEvent>()
@@ -135,314 +113,35 @@ class SagaWorld(
 
     private val ids get() = created.map { it.id }
 
-    // ---- The simulated world ----------------------------------------------------------------------
+    private fun keyOf(id: Uuid) = created.firstOrNull { it.id == id }?.key ?: id.toString()
 
-    /** A saga's input: the request, with a customer marked as personal data (it must never be logged). */
-    @Serializable
-    data class ItemRequest(val customer: String, val nonce: Long)
+    // ---- The saga types ---------------------------------------------------------------------------
 
-    /** What an external system returns for a call: a step's output. */
-    @Serializable
-    data class Effect(val ref: String, val customer: String)
-
-    /**
-     * An external system. It knows what is really applied, for each item. With [keys], it accepts an
-     * idempotency key: a request with a key it remembers returns the first result, applying nothing.
-     * Without [undoable], what it applied stays (a notification): its step has nothing to undo.
-     */
-    private inner class ExternalSystem(val name: String, val keys: Boolean = false, val undoable: Boolean = true) {
-        private val refused = HashSet<String>()
-        private val applied = HashMap<String, Effect>()
-        private val remembered = HashMap<String, Effect>()
-        private var counter = 0
-
-        @Synchronized
-        fun apply(key: String, request: ItemRequest, idempotencyKey: String? = null): Effect {
-            if (keys) remembered[checkNotNull(idempotencyKey)]?.let { return it }
-            applied[key]?.let { violations += "$key: $name applied a second time (already ${it.ref}): duplicate" }
-            return Effect("$name-${++counter}", request.customer).also {
-                applied[key] = it
-                refused -= key
-                if (keys) remembered[idempotencyKey!!] = it
-            }
-        }
-
-        @Synchronized
-        fun remove(key: String) {
-            applied.remove(key)
-        }
-
-        @Synchronized
-        fun remembers(idempotencyKey: String) = keys && idempotencyKey in remembered
-
-        @Synchronized
-        fun lookup(key: String): Effect? = applied[key]
-
-        /** A refusal the system keeps a record of: a check finds it. */
-        @Synchronized
-        fun refuse(key: String) {
-            if (key !in applied) refused += key
-        }
-
-        @Synchronized
-        fun refuses(key: String) = key in refused
-    }
-
-    /** The coroutine of a pod (or of a request): a crash cancels all of it. */
-    private class Pod(val job: Job) : AbstractCoroutineContextElement(Pod) {
-        companion object Key : CoroutineContext.Key<Pod>
-    }
-
-    /** The process dies: a fatal JVM error, which the engine never catches. Caught where the pod ends. */
-    private class SimulatedCrash : VirtualMachineError("simulated crash: the pod died")
-
-    /**
-     * The pod dies during this call. The call dies with it: its step stays IN_PROGRESS until its lock
-     * expires. The pod is cancelled too: its other calls in flight end and are recorded (the engine
-     * finishes a call it started), and it starts nothing new.
-     */
-    private suspend fun crash(): Nothing {
-        count("pod crashes")
-        currentCoroutineContext()[Pod]!!.job.cancel()
-        throw SimulatedCrash()
-    }
-
-    /** Runs [block] as a pod, in its own coroutine. A crash ends the pod, not the run. */
-    private fun CoroutineScope.launchPod(block: suspend () -> Unit) = launch {
-        withContext(Pod(coroutineContext.job)) {
-            try {
-                block()
-            } catch (_: SimulatedCrash) {
-                // The pod is gone; what it left IN_PROGRESS is for the others to recover.
-            }
-        }
-    }
-
-    private suspend fun pause() = delay(dice.millis(5))
-
-    private enum class Call { OK, REJECTED, NOT_SENT, LOST_REQUEST, LOST_RESPONSE, LOST_REFUSAL, OUTLIVES_LOCK, CRASH, JVM_ERROR }
-    private enum class Undo { OK, FAILS_BEFORE, FAILS_AFTER, CRASH }
-    private enum class Lookup { TRUTH, FAILS, CANNOT_TELL, CRASH }
-
-    private val callWeights = mapOf(
-        Call.OK to 70, Call.REJECTED to 3, Call.NOT_SENT to 8, Call.LOST_REQUEST to 5,
-        Call.LOST_RESPONSE to 6, Call.LOST_REFUSAL to 3, Call.OUTLIVES_LOCK to 3, Call.CRASH to 5, Call.JVM_ERROR to 2,
-    )
-    private val undoWeights = mapOf(Undo.OK to 80, Undo.FAILS_BEFORE to 8, Undo.FAILS_AFTER to 7, Undo.CRASH to 5)
-    private val lookupWeights = mapOf(Lookup.TRUTH to 80, Lookup.FAILS to 10, Lookup.CANNOT_TELL to 7, Lookup.CRASH to 3)
-    private val hookFailure = 0.1
-    private val onSignalFailure = 0.08
-    private val dbFailure = 0.02
-
-    /** About 1 item in 25 per system has a lookup that always throws: its check can never answer. */
-    private fun lookupBroken(system: ExternalSystem, key: String) = Math.floorMod("${system.name}/$key".hashCode(), 25) == 0
-
-    /** A step calling [system]. It also checks that it sees the output of the previous step. */
-    private inner class ChaosStep(val system: ExternalSystem, private val previous: ChaosStep?) : SagaStep<ItemRequest, Effect> {
-        override val name = system.name
-        override val outputType = typeOf<Effect>()
-        override val compensates = system.undoable
-
-        // A short window (3 calls' locks): retries after crashes and slow calls sometimes outlive it.
-        override val idempotency = if (system.keys) Idempotency(keyRetention = 3.seconds) else null
-
-        private fun apply(ctx: SagaContext<ItemRequest>) =
-            system.apply(ctx.key, ctx.input, if (system.keys) ctx.idempotencyKey else null)
-
-        override fun describe(output: Effect) = output.ref // never the customer
-
-        override suspend fun execute(ctx: SagaContext<ItemRequest>): Effect {
-            previous?.let {
-                val seen = ctx.result(it.ref)
-                val truth = it.system.lookup(ctx.key)
-                if (seen != truth) violations += "${ctx.key}: $name saw ${it.name}=$seen, but the system has $truth"
-            }
-            pause()
-            return when (dice.pick(callWeights, "${ctx.key} calls $name")) {
-                Call.OK -> apply(ctx).also { pause() }
-                // A service that remembers the key answers a replay with its first result: never a refusal.
-                Call.REJECTED -> if (system.remembers(ctx.idempotencyKey)) apply(ctx) else throw StepRejected("refused")
-                Call.NOT_SENT -> throw StepNotSent("connection refused")
-                // A message PostgreSQL would refuse (U+0000), and a character cut in two by a truncation.
-                Call.LOST_REQUEST -> throw IOException("read timeout (request lost, not applied) \u0000 " + "\uD83D\uDE00".repeat(1200))
-                Call.LOST_RESPONSE -> {
-                    apply(ctx)
-                    pause()
-                    throw IOException("read timeout (applied)")
-                }
-                // Refused, and recorded there; but the answer is lost. A check finds the refusal. With keys, a replay
-                // is simply a new call.
-                Call.LOST_REFUSAL -> {
-                    if (!system.keys) system.refuse(ctx.key)
-                    throw IOException("read timeout (refused)")
-                }
-                Call.OUTLIVES_LOCK -> apply(ctx).also { delay(config.callLock + 200.milliseconds) }
-                Call.CRASH -> {
-                    if (dice.chance(0.5, "${ctx.key}: $name applied before the crash")) apply(ctx)
-                    crash()
-                }
-                // A JVM Error, not an Exception (a TODO() or an assertion in a client), applied or not.
-                Call.JVM_ERROR -> {
-                    if (dice.chance(0.5, "${ctx.key}: $name applied before the error")) apply(ctx)
-                    throw NotImplementedError("client bug")
-                }
-            }
-        }
-
-        override suspend fun compensate(ctx: SagaContext<ItemRequest>, own: Effect?) {
-            pause()
-            when (dice.pick(undoWeights, "${ctx.key} undoes $name")) {
-                Undo.OK -> system.remove(ctx.key)
-                Undo.FAILS_BEFORE -> throw IOException("undo failed (nothing done)")
-                Undo.FAILS_AFTER -> {
-                    system.remove(ctx.key)
-                    throw IOException("undo failed (after removing)")
-                }
-                Undo.CRASH -> {
-                    if (dice.chance(0.5, "${ctx.key}: $name removed before the crash")) system.remove(ctx.key)
-                    crash()
-                }
-            }
-        }
-
-        override suspend fun check(ctx: SagaContext<ItemRequest>): CheckResult<Effect> {
-            pause()
-            if (lookupBroken(system, ctx.key)) throw IOException("lookup broken for ${ctx.key}")
-            return when (dice.pick(lookupWeights, "${ctx.key} checks $name")) {
-                Lookup.TRUTH -> system.lookup(ctx.key)?.let { CheckResult.Done(it) }
-                    ?: if (system.refuses(ctx.key)) throw StepRejected("found refused") else CheckResult.NotDone
-                Lookup.FAILS -> throw IOException("lookup unavailable \u0000")
-                Lookup.CANNOT_TELL -> CheckResult.CannotTell
-                Lookup.CRASH -> crash()
-            }
-        }
-    }
-
-    /**
-     * Steps calling one system each; each step checks the reference of the one before it. A name ending with `+keys`
-     * is a system that accepts idempotency keys; with `+final`, one whose effect is not undone.
-     */
-    private fun chain(vararg systems: String) =
-        systems.map { ExternalSystem(it.substringBefore('+'), keys = it.endsWith("+keys"), undoable = !it.endsWith("+final")) }
-            .fold(emptyList<ChaosStep>()) { acc, s -> acc + ChaosStep(s, acc.lastOrNull()) }
+    private fun type(name: String, weight: Int, vararg steps: StepSpec) = sagaType(name, weight, world, config.callLock, *steps)
 
     /** The first type is the one a calm script creates (see [ScriptedChoices]). */
-    private val stepsByType = linkedMapOf(
-        "ITEM_SETUP" to chain("stock", "booking+keys", "promo"), // booking: replayed, never checked
-        "ITEM_EXIT" to chain("unstock", "archive"), // the type an old pod does not know (rolling deploy)
-        "ITEM_PAY" to chain("charge", "ship"), // with a wait for the payment between them
-        "ITEM_NOTIFY" to chain("notify+final", "label"), // a refusal of label: nothing to undo, then onFailed
-        "ITEM_APPROVE" to chain("grant"), // between two waits: the first and the last step are signals
-    )
-    private val typeWeights = mapOf("ITEM_SETUP" to 35, "ITEM_EXIT" to 15, "ITEM_PAY" to 20, "ITEM_NOTIFY" to 15, "ITEM_APPROVE" to 15)
+    private val types = listOf(
+        type("ITEM_SETUP", weight = 35, call("stock"), call("booking", keys = true), call("promo")), // booking: replayed, never checked
+        type("ITEM_EXIT", weight = 15, call("unstock"), call("archive")),
+        type("ITEM_PAY", weight = 20, call("charge"), waitFor("payment", after = "charge"), call("ship")),
+        type("ITEM_NOTIFY", weight = 15, call("notify", final = true), call("label")), // a refusal of label: nothing to undo, then onFailed
+        type("ITEM_APPROVE", weight = 15, waitFor("approval"), call("grant"), waitFor("receipt", after = "grant")),
+    ).associateBy { it.name }
 
-    /** A payment provider's event: the outcome of the payment of an item. */
-    @Serializable
-    data class PaymentEvent(val paymentId: String, val succeeded: Boolean, val customer: String)
-
-    /** The provider of a kind of event: it decides each item once; its events say so (see [listener]). */
-    private inner class EventProvider(private val prefix: String) {
-        private val decided = HashMap<String, PaymentEvent>()
-        private var counter = 0
-
-        /** Decides the event of [key] the first time: null when it was already decided. */
-        @Synchronized
-        fun decide(key: String, customer: String): PaymentEvent? {
-            if (key in decided) return null
-            return PaymentEvent("$prefix-${++counter}", succeeded = !dice.chance(0.15, "$key: $prefix declined"), customer).also { decided[key] = it }
-        }
-
-        @Synchronized
-        fun lookup(key: String): PaymentEvent? = decided[key]
-    }
-
-    /**
-     * Waits for an event. At its timeout, asks the provider (which fails like any lookup). The event of an item comes
-     * once [ready]: when what it follows was done.
-     */
-    private inner class EventWait(override val signal: String, val ready: (key: String) -> Boolean) : SignalStep<ItemRequest, PaymentEvent> {
-        val provider = EventProvider(signal)
-        override val name = "await-$signal"
-        override val timeout = 1500.milliseconds
-        override val checksOnTimeout = true
-        override val outputType = typeOf<PaymentEvent>()
-        override fun describe(output: PaymentEvent) = output.paymentId // never the customer
-
-        override fun accept(ctx: SagaContext<ItemRequest>, value: PaymentEvent) {
-            if (dice.chance(onSignalFailure, "${ctx.key}: onSignal throws")) error("onSignal failed for ${ctx.key}")
-            if (!value.succeeded) throw StepRejected("$signal ${value.paymentId} declined")
-        }
-
-        override suspend fun check(ctx: SagaContext<ItemRequest>): CheckResult<PaymentEvent> {
-            pause()
-            return when (dice.pick(lookupWeights, "${ctx.key} checks $signal")) {
-                Lookup.TRUTH -> provider.lookup(ctx.key)?.let { CheckResult.Done(it) } ?: CheckResult.NotDone
-                Lookup.FAILS -> throw IOException("$signal lookup unavailable")
-                Lookup.CANNOT_TELL -> CheckResult.CannotTell
-                Lookup.CRASH -> crash()
-            }
-        }
-    }
-
-    private fun applied(type: String): (String) -> Boolean = { key -> stepsByType.getValue(type).first().system.lookup(key) != null }
-
-    /** The waits of each saga type that has some. */
-    private val waitsByType = linkedMapOf(
-        "ITEM_PAY" to listOf(EventWait("payment", ready = applied("ITEM_PAY"))),
-        "ITEM_APPROVE" to listOf(EventWait("approval", ready = { true }), EventWait("receipt", ready = applied("ITEM_APPROVE"))),
-    )
-
-    /** The steps of a saga type: those calling systems, and its waits. */
-    private fun stepsOf(type: String): List<SagaStep<ItemRequest, *>> {
-        val calls = stepsByType.getValue(type)
-        val waits = waitsByType[type].orEmpty()
-        return when (type) {
-            "ITEM_PAY" -> listOf(calls[0], waits[0], calls[1])
-            "ITEM_APPROVE" -> listOf(waits[0], calls[0], waits[1])
-            else -> calls
-        }
-    }
+    /** The types pod-1 knows: it runs a previous version (a rolling deploy), and leaves the others' sagas to the rest. */
+    private val previousVersionTypes = setOf("ITEM_SETUP")
 
     /** The business change of the hooks, in the engine's transaction; throws sometimes, after writing. */
     private fun hook(key: String, status: String) {
         db.hookRan(key, status)
-        if (dice.chance(hookFailure, "$key: the hook throws")) error("hook failed for $key")
+        if (dice.chance(Odds.HOOK_THROWS, "$key: the hook throws")) throw HookFailure(key)
     }
 
-    private val definitions = stepsByType.keys.associateWith { type ->
-        SagaDefinition(type, typeOf<ItemRequest>(), stepsOf(type), onCompleted = { hook(key, "DONE") }, onFailed = { hook(key, "FAILED") })
+    private val definitions = types.mapValues { (name, type) ->
+        SagaDefinition(name, typeOf<ItemRequest>(), type.steps, onCompleted = { hook(key, "DONE") }, onFailed = { hook(key, "FAILED") })
     }
 
     private val serializer = KotlinxJsonSagaSerializer()
-
-    /** A database failure injected by [FlakyTransactions]. */
-    private class InjectedDatabaseFailure(message: String) : SQLException(message)
-
-    /** A hook's failure, in a transaction it rolled back. */
-    private fun Throwable.isHook() = this is IllegalStateException && message.orEmpty().startsWith("hook failed")
-
-    private fun Throwable.isInjected() = generateSequence(this) { it.cause }.any { it is InjectedDatabaseFailure }
-
-    /**
-     * The database failing under the engine: a transaction is rolled back after doing its work, or
-     * commits but reports an error (the connection drops before the acknowledgement).
-     */
-    private inner class FlakyTransactions(private val inner: SagaTransactions) : SagaTransactions {
-        override suspend fun <T> inTransaction(block: () -> T): T {
-            val result = inner.inTransaction {
-                val result = block()
-                if (dice.chance(dbFailure, "database: rolled back")) fail("connection lost: rolled back")
-                result
-            }
-            if (dice.chance(dbFailure, "database: commit reported failed")) fail("connection lost after commit")
-            return result
-        }
-
-        private fun fail(message: String): Nothing {
-            count("database failures: $message")
-            throw InjectedDatabaseFailure(message)
-        }
-    }
 
     // ---- The run ------------------------------------------------------------------------------------
 
@@ -452,10 +151,9 @@ class SagaWorld(
      */
     suspend fun simulate(clock: Clock, timeLimit: Duration): Boolean = coroutineScope {
         val requests = launch { requests(clock) }
-        // pod-1 runs the previous version, which does not know ITEM_EXIT yet.
         val workers = (1..podCount).map { n ->
-            val types = if (n == 1 && podCount > 1) setOf("ITEM_SETUP") else stepsByType.keys
-            launch { restarting { pod(newEngine(clock, types)) } }
+            val known = if (n == 1 && podCount > 1) previousVersionTypes else types.keys
+            launch { restarting { pod(newEngine(clock, known)) } }
         } +
             launch { restarting { operator(newEngine(clock)) } } +
             launch { listener(newEngine(clock), clock) }
@@ -473,16 +171,20 @@ class SagaWorld(
         val log = ids.flatMap { db.history(it) }
         val items = db.items()
         val problems = buildList {
-            if (!finished) add("Not every saga finished in time:\n${stateHistogram(sagas)}")
-            addAll(checkInvariants(sagas, log, items))
+            if (!finished) add(Violation(null, "Not every saga finished in time:\n${stateHistogram(sagas)}"))
+            // A violation raised in a polling loop is raised at every tick: once is enough.
+            addAll(world.violations.distinct())
+            addAll(Invariants(sagaCount, types, db, ::keyOf).check(sagas, log, items, reported))
         }
-        return SimulationResult(problems, shapes(log), summary(sagas, log), dice.events) { trace(sagas, log, items) }
+        return SimulationResult(
+            problems.map { it.toString() } + histories(problems), shapes(log), summary(sagas, log), dice.events,
+        ) { trace(sagas, log, items) }
     }
 
-    /** An engine as deployed in one pod: [types] are the saga types its version knows. */
-    private fun newEngine(clock: Clock, types: Set<String> = stepsByType.keys) = SagaEngine(
-        FlakyTransactions(db.transactions), db.repository(), definitions.filterKeys { it in types }.values.toList(), serializer, config,
-        clock = clock, listeners = listOf(SagaListener { reported += it }),
+    /** An engine as deployed in one pod: [known] are the saga types its version knows. */
+    private fun newEngine(clock: Clock, known: Set<String> = types.keys) = SagaEngine(
+        FlakyTransactions(db.transactions, world), db.repository(), definitions.filterKeys { it in known }.values.toList(),
+        serializer, config, clock = clock, listeners = listOf(SagaListener { reported += it }),
     )
 
     /** Runs [body] in a pod; when the pod crashes, starts a new one, until cancelled. */
@@ -492,6 +194,33 @@ class SagaWorld(
         }
     }
 
+    /**
+     * Runs [block], which calls the engine. An injected database failure is expected, and a hook's when
+     * [hooksMayFail]: it goes to [onExpected]. Any other exception is the engine's: a violation, "[what]: the
+     * exception", of the saga [key]. Returns null on an exception.
+     */
+    private suspend fun <T : Any> expectingOnlyInjected(
+        key: String?,
+        what: String,
+        hooksMayFail: Boolean = false,
+        onExpected: (Exception) -> Unit = {},
+        block: suspend () -> T,
+    ): T? = try {
+        block()
+    } catch (e: CancellationException) {
+        throw e
+    } catch (e: Exception) {
+        if (e.isInjected() || (hooksMayFail && e is HookFailure)) onExpected(e) else world.violation(key, "$what: $e")
+        null
+    }
+
+    /** Runs [block] as a pod of its own: a crash ends [block] only. */
+    private suspend fun inOwnPod(key: String, what: String, block: suspend () -> Unit) = coroutineScope {
+        launchPod { expectingOnlyInjected(key, "$what failed", hooksMayFail = true) { block() } }.join()
+    }
+
+    // ---- The actors ---------------------------------------------------------------------------------
+
     /** HTTP requests: create the item and its saga in one transaction, then run inline briefly. */
     private suspend fun requests(clock: Clock) = coroutineScope {
         val engine = newEngine(clock)
@@ -500,7 +229,7 @@ class SagaWorld(
             permits.acquire()
             launch {
                 try {
-                    val type = dice.pick(typeWeights, "saga $i")
+                    val type = dice.pick(types.mapValues { it.value.weight }, "saga $i")
                     val key = "$type-$i"
                     val request = ItemRequest("PII-customer-$i", dice.millis(1_000_000))
                     val id = db.transactions.inTransaction {
@@ -508,36 +237,18 @@ class SagaWorld(
                         engine.create(definitions.getValue(type), key, request)
                     }
                     created += Created(id, type, key, request)
-                    val run = launchPod {
-                        try {
+                    launchPod {
+                        expectingOnlyInjected(key, "the request failed", hooksMayFail = true) {
                             engine.run(id, clock.now() + dice.millis(100).milliseconds)
-                        } catch (e: CancellationException) {
-                            throw e
-                        } catch (e: Exception) {
-                            if (!e.isInjected() && !e.isHook()) violations += "$key: the request failed: $e"
                         }
-                    }
-                    run.join()
-                    if (dice.chance(0.1, "$key: the customer will cancel")) launch { customerCancels(engine, id, key) }
+                    }.join()
+                    if (dice.chance(Odds.CUSTOMER_CANCELS, "$key: the customer will cancel")) launch { customerCancels(engine, id, key) }
                 } finally {
                     permits.release()
                 }
             }
             delay(dice.millis(20))
         }
-    }
-
-    /** Runs [block] as a pod of its own: a crash ends [block] only. Errors other than injected ones are violations. */
-    private suspend fun inOwnPod(what: String, block: suspend () -> Unit) = coroutineScope {
-        launchPod {
-            try {
-                block()
-            } catch (e: CancellationException) {
-                throw e
-            } catch (e: Exception) {
-                if (!e.isInjected() && !e.isHook()) violations += "$what failed: $e"
-            }
-        }.join()
     }
 
     /**
@@ -547,18 +258,18 @@ class SagaWorld(
      */
     private suspend fun listener(engine: SagaEngine, clock: Clock): Unit = coroutineScope {
         while (true) {
-            val sagas = created.filter { it.type in waitsByType }
+            val sagas = created.filter { types.getValue(it.type).waits.isNotEmpty() }
             val running = db.running(sagas.map { it.id })
             for (saga in sagas.filter { it.id in running }) {
                 val (id, key) = saga.id to saga.key
-                for (wait in waitsByType.getValue(saga.type)) {
+                for (wait in types.getValue(saga.type).waits) {
                     if (!wait.ready(key)) continue // nothing charged: no payment
                     val event = wait.provider.decide(key, saga.request.customer) ?: continue
-                    if (dice.chance(0.1, "$key: ${wait.signal} lost")) {
-                        count("events lost")
+                    if (dice.chance(Odds.EVENT_LOST, "$key: ${wait.signal} lost")) {
+                        world.count("events lost")
                         continue
                     }
-                    repeat(if (dice.chance(0.2, "$key: ${wait.signal} delivered twice")) 2 else 1) {
+                    repeat(if (dice.chance(Odds.EVENT_DELIVERED_TWICE, "$key: ${wait.signal} delivered twice")) 2 else 1) {
                         val after = dice.millis(2000)
                         launch {
                             delay(after)
@@ -579,14 +290,17 @@ class SagaWorld(
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
-                if (!e.isInjected()) return run { violations += "$key: the signal failed: $e" }
-                count("events: failed (database)")
+                if (!e.isInjected()) {
+                    world.violation(key, "the signal failed: $e")
+                    return
+                }
+                world.count("events: failed (database)")
                 delay(dice.millis(50))
                 continue
             }
-            count("events: ${result::class.simpleName}")
-            if (result is SignalResult.Delivered && dice.chance(0.5, "$key: run after $signal")) {
-                inOwnPod("$key: the run after the signal") { engine.run(id, clock.now() + 100.milliseconds) }
+            world.count("events: ${result::class.simpleName}")
+            if (result is SignalResult.Delivered && dice.chance(Odds.RUN_AFTER_SIGNAL, "$key: run after $signal")) {
+                inOwnPod(key, "the run after the signal") { engine.run(id, clock.now() + 100.milliseconds) }
             }
             return
         }
@@ -597,22 +311,21 @@ class SagaWorld(
         delay(dice.millis(3000))
         repeat(3) {
             var outcome = "crashed"
-            inOwnPod("$key: the cancel") {
+            inOwnPod(key, "the cancel") {
                 outcome = try {
                     engine.cancel(id, "customer cancelled", "customer")
                     "cancelled"
                 } catch (e: IllegalArgumentException) {
                     if (!e.message.orEmpty().contains("is finished") && !e.message.orEmpty().contains("is finishing")) throw e
                     "too late"
-                } catch (e: IllegalStateException) {
-                    if (!e.isHook()) throw e
+                } catch (_: HookFailure) {
                     "failed (hook)" // rolled back: try again
                 } catch (e: Exception) {
                     if (!e.isInjected()) throw e
                     "failed (database)"
                 }
             }
-            count("cancellations: $outcome")
+            world.count("cancellations: $outcome")
             if (!outcome.startsWith("failed")) return
             delay(dice.millis(200))
         }
@@ -621,24 +334,16 @@ class SagaWorld(
     /** A pod's recovery job. */
     private suspend fun pod(engine: SagaEngine) {
         while (true) {
-            try {
+            // When the batch query itself fails, a job runner logs it and tries again on its next tick.
+            expectingOnlyInjected(null, "resumeDue failed") {
                 val result = engine.resumeDue(limit = 20, budgetPerSaga = 5.seconds, concurrency = 8)
                 // A hook may throw as a claim ends the saga (nothing left to undo): postponed, then RESUME_FAILING.
-                result.failures.filterValues { !it.isInjected() && !it.isHook() }
-                    .forEach { (id, e) -> violations += "${keyOf(id)}: resumeDue failed: $e" }
-            } catch (e: CancellationException) {
-                throw e
-            } catch (e: Exception) {
-                // The batch query itself failed: a job runner logs it and tries again on its next tick.
-                if (!e.isInjected()) violations += "resumeDue failed: $e"
+                result.failures.filterValues { !it.isInjected() && it !is HookFailure }
+                    .forEach { (id, e) -> world.violation(keyOf(id), "resumeDue failed: $e") }
             }
             delay(20)
         }
     }
-
-    // Whether markDone takes a value on the saga's current step, as its page says: not when a signal is kept.
-    private suspend fun markDoneTakesValue(engine: SagaEngine, id: Uuid): Boolean =
-        engine.detail(id, historyLimit = 1)?.steps?.firstOrNull { it.progress == StepProgress.CURRENT }?.output?.markDone != OutputNeed.NONE
 
     /** Every stuck saga, paged through as an admin screen does; in the order of their keys, which does not vary. */
     private suspend fun allStuck(engine: SagaEngine): List<SagaRecord> {
@@ -652,184 +357,102 @@ class SagaWorld(
         return all.sortedBy { it.key }
     }
 
+    /** What the operator can do to a stuck saga. */
+    private enum class Action(private val label: String) {
+        RETRY("retry"),
+        RETRY_WITH_NEW_KEY("retry(newKey)"),
+        MARK_COMPENSATED("markCompensated"),
+        MARK_DONE("markDone"),
+        ABORT_APPLIED("abort(applied)"),
+        ABORT("abort"),
+        ;
+
+        override fun toString() = label
+    }
+
     /** A human: looks at stuck sagas and resolves them from what the external systems really hold. */
     private suspend fun operator(engine: SagaEngine) {
         while (true) {
-            val stuck = try {
-                allStuck(engine)
-            } catch (e: CancellationException) {
-                throw e
-            } catch (e: Exception) {
-                if (!e.isInjected()) violations += "findStuck failed: $e"
-                emptyList()
-            }
-            for (saga in stuck) {
-                val (id, state, key) = Triple(saga.id, saga.state, saga.key)
-                if (saga.stuckReason == null || saga.stuckAt == null) violations += "$key: stuck without a reason"
-                count("stuck: ${saga.stuckReason}")
+            for (saga in expectingOnlyInjected(null, "findStuck failed") { allStuck(engine) }.orEmpty()) {
+                val key = saga.key
+                if (saga.stuckReason == null || saga.stuckAt == null) world.violation(key, "stuck without a reason")
+                world.count("stuck: ${saga.stuckReason}")
                 val step = definitions.getValue(saga.type).steps[saga.stepIndex]
                 // The truth: what the step's system holds, or for a wait what its provider decided.
-                val (truth, json) = when (step) {
-                    is ChaosStep -> step.system.lookup(key).let { it to it?.let { e -> Json.encodeToString(e) } }
-                    else -> (step as EventWait).provider.lookup(key).let { it to it?.let { e -> Json.encodeToString(e) } }
+                val truth = when (step) {
+                    is ChaosStep -> step.system.lookup(key)
+                    else -> (step as EventWait).provider.lookup(key)
                 }
-                val action = when {
-                    // Every step is done or undone: only the hook is left, which retry runs again.
-                    state == SagaState.FINISHING -> "retry"
-                    // An undo's key may be forgotten: effect gone → undone by hand; still there → a fresh key.
-                    state == SagaState.COMPENSATING && saga.stuckReason == StuckReason.KEY_EXPIRED ->
-                        if (truth == null) "markCompensated" else "retry(newKey)"
-                    // A compensation stuck while its effect is already gone (removed, then the undo failed): done by hand.
-                    state == SagaState.COMPENSATING -> if (truth == null && dice.chance(0.6, "$key: operator")) "markCompensated" else "retry"
-                    truth is PaymentEvent && !truth.succeeded -> "abort" // declined: the saga gives up
-                    // onSignal threw on a signal: kept, and used by retry once "fixed".
-                    step is EventWait && saga.stuckReason == StuckReason.RECORD_FAILED && dice.chance(0.6, "$key: operator") -> "retry"
-                    // The key may be forgotten: not applied → a fresh key; applied → as any applied step, below.
-                    saga.stuckReason == StuckReason.KEY_EXPIRED && truth == null -> "retry(newKey)"
-                    truth != null -> if (dice.chance(0.7, "$key: operator")) "markDone" else "abort(applied)"
-                    else -> if (dice.chance(0.7, "$key: operator")) "retry" else "abort"
-                }
-                count("operator: $action")
-                try {
-                    when (action) {
-                        "retry" -> engine.retry(id, "operator")
-                        "retry(newKey)" -> engine.retry(id, "operator", newKey = true)
-                        "markCompensated" -> engine.markCompensated(id, "operator")
-                        // As the console does: a value only where the step takes one (none when a signal is kept).
-                        "markDone" -> engine.markDone(id, json.takeIf { markDoneTakesValue(engine, id) }, "operator")
-                        "abort(applied)" -> engine.abort(id, "operator", currentStepApplied = true, output = json)
-                        else -> engine.abort(id, "operator", currentStepApplied = false)
-                    }
-                } catch (e: CancellationException) {
-                    throw e
-                } catch (e: Exception) {
-                    // Expected: a hook threw inside the manual action (rolled back, still stuck: try again later),
-                    // or an injected database failure. Anything else is an engine error.
-                    if (e.isHook()) {
-                        count("operator: failed (hook)")
-                    } else if (e.isInjected()) {
-                        count("operator: failed (database)")
-                    } else {
-                        violations += "$key: $action failed: $e"
-                    }
+                val action = decide(saga, step, truth)
+                world.count("operator: $action")
+                // A hook that throws inside the manual action rolls it back: still stuck, tried again later.
+                val failed = { e: Exception -> world.count(if (e is HookFailure) "operator: failed (hook)" else "operator: failed (database)") }
+                expectingOnlyInjected(key, "$action failed", hooksMayFail = true, onExpected = failed) {
+                    perform(engine, saga.id, action, truth)
                 }
             }
             delay(100)
         }
     }
 
-    private fun keyOf(id: Uuid) = created.firstOrNull { it.id == id }?.key ?: id.toString()
+    /** What a human would do with a stuck [saga], knowing what its current [step]'s system or provider holds: [truth]. */
+    private fun decide(saga: SagaRecord, step: SagaStep<ItemRequest, *>, truth: Any?): Action {
+        val (state, key) = saga.state to saga.key
+        return when {
+            // Every step is done or undone: only the hook is left, which retry runs again.
+            state == SagaState.FINISHING -> Action.RETRY
+            // An undo's key may be forgotten: effect gone → undone by hand; still there → a fresh key.
+            state == SagaState.COMPENSATING && saga.stuckReason == StuckReason.KEY_EXPIRED ->
+                if (truth == null) Action.MARK_COMPENSATED else Action.RETRY_WITH_NEW_KEY
+            // A compensation stuck while its effect is already gone (removed, then the undo failed): done by hand.
+            state == SagaState.COMPENSATING ->
+                if (truth == null && dice.chance(Odds.OPERATOR_RESOLVES_BY_HAND, "$key: operator")) Action.MARK_COMPENSATED else Action.RETRY
+            truth is PaymentEvent && !truth.succeeded -> Action.ABORT // declined: the saga gives up
+            // onSignal threw on a signal: kept, and used by retry once "fixed".
+            step is EventWait && saga.stuckReason == StuckReason.RECORD_FAILED &&
+                dice.chance(Odds.OPERATOR_RESOLVES_BY_HAND, "$key: operator") -> Action.RETRY
+            // The key may be forgotten: not applied → a fresh key; applied → as any applied step, below.
+            saga.stuckReason == StuckReason.KEY_EXPIRED && truth == null -> Action.RETRY_WITH_NEW_KEY
+            truth != null -> if (dice.chance(Odds.OPERATOR_CONTINUES, "$key: operator")) Action.MARK_DONE else Action.ABORT_APPLIED
+            else -> if (dice.chance(Odds.OPERATOR_CONTINUES, "$key: operator")) Action.RETRY else Action.ABORT
+        }
+    }
+
+    private suspend fun perform(engine: SagaEngine, id: Uuid, action: Action, truth: Any?) {
+        val json = when (truth) {
+            is Effect -> Json.encodeToString(truth)
+            is PaymentEvent -> Json.encodeToString(truth)
+            else -> null
+        }
+        when (action) {
+            Action.RETRY -> engine.retry(id, "operator")
+            Action.RETRY_WITH_NEW_KEY -> engine.retry(id, "operator", newKey = true)
+            Action.MARK_COMPENSATED -> engine.markCompensated(id, "operator")
+            // As the console does: a value only where the step takes one (none when a signal is kept).
+            Action.MARK_DONE -> engine.markDone(id, json.takeIf { markDoneTakesValue(engine, id) }, "operator")
+            Action.ABORT_APPLIED -> engine.abort(id, "operator", currentStepApplied = true, output = json)
+            Action.ABORT -> engine.abort(id, "operator", currentStepApplied = false)
+        }
+    }
+
+    // Whether markDone takes a value on the saga's current step, as its page says: not when a signal is kept.
+    private suspend fun markDoneTakesValue(engine: SagaEngine, id: Uuid): Boolean =
+        engine.detail(id, historyLimit = 1)?.steps?.firstOrNull { it.progress == StepProgress.CURRENT }?.output?.markDone != OutputNeed.NONE
+
+    // ---- The report ---------------------------------------------------------------------------------
 
     companion object {
         val commonShapes = setOf("a check that finds a refusal", "a step with nothing to undo", "a bug in onSignal", "an error with a NUL")
     }
 
-    // ---- Invariants ---------------------------------------------------------------------------------
-
-    private fun checkInvariants(rows: List<SagaRecord>, log: List<SagaLogEntry>, items: Map<String, Item>): List<String> {
-        // A violation raised in a polling loop is raised at every tick: once is enough.
-        val problems = violations.distinct().toMutableList()
-        if (rows.size != sagaCount) problems += "expected $sagaCount sagas, found ${rows.size}"
-        for (r in rows) {
-            val item = items.getValue(r.key)
-            // step name -> (output, compensated)
-            val stored = db.stepResults(r.id).associate { it.stepName to (it.output to (it.compensatedAt != null)) }
-            val steps = stepsByType.getValue(r.type)
-            val input = Json.decodeFromString<ItemRequest>(r.input!!)
-            if (r.lockedUntil != null || r.stepStatus == StepStatus.IN_PROGRESS) {
-                problems += "${r.key}: finished with a lock (${r.stepStatus})"
-            }
-            if (item.hookRuns != 1) problems += "${r.key}: hook ran ${item.hookRuns} times, expected exactly once"
-            if (r.cancelRequestedAt != null && r.state != SagaState.FAILED) problems += "${r.key}: cancelled but ${r.state}"
-            when (r.state) {
-                SagaState.COMPLETED -> {
-                    if (item.status != "DONE") problems += "${r.key}: COMPLETED but item is ${item.status}"
-                    for (step in steps) {
-                        val truth = step.system.lookup(r.key)
-                        val (text, compensated) = stored[step.name] ?: (null to false)
-                        val output = text?.let { Json.decodeFromString<Effect>(it) }
-                        if (truth == null) problems += "${r.key}: COMPLETED but ${step.name} is not applied"
-                        if (output != truth) problems += "${r.key}: stored ${step.name}=$output, system has $truth"
-                        if (truth != null && truth.customer != input.customer) {
-                            problems += "${r.key}: ${step.name} was applied for ${truth.customer}, the saga's input is ${input.customer}"
-                        }
-                        if (compensated) problems += "${r.key}: COMPLETED but ${step.name} is marked compensated"
-                    }
-                    for (wait in waitsByType[r.type].orEmpty()) {
-                        val event = stored[wait.name]?.first?.let { Json.decodeFromString<PaymentEvent>(it) }
-                        val truth = wait.provider.lookup(r.key)
-                        if (event == null || event != truth || !event.succeeded) {
-                            problems += "${r.key}: COMPLETED with ${wait.signal} $event, the provider has $truth"
-                        }
-                    }
-                }
-                SagaState.FAILED -> {
-                    if (item.status != "FAILED") problems += "${r.key}: FAILED but item is ${item.status}"
-                    for (step in steps.filter { it.system.undoable }) {
-                        step.system.lookup(r.key)?.let { problems += "${r.key}: FAILED but ${step.name} is still applied ($it)" }
-                    }
-                    stored.filterValues { !it.second }.keys.forEach {
-                        problems += "${r.key}: FAILED but the result of $it is not marked compensated"
-                    }
-                }
-                else -> problems += "${r.key}: not finished (${r.state} / ${r.stepStatus})"
+    /** To investigate a failed run: the history of the first sagas that broke an invariant. */
+    private fun histories(problems: List<Violation>) = problems.mapNotNull { it.key }.distinct()
+        .mapNotNull { key -> created.firstOrNull { it.key == key } }.take(2)
+        .map { saga ->
+            "History of ${saga.key}:\n" + db.history(saga.id).joinToString("\n") {
+                "  ${it.at} ${it.stepIndex} ${it.event} ${it.actor ?: ""} ${it.detail?.take(150)}"
             }
         }
-
-        // Inputs and outputs may hold personal data: none of it may reach the history or the errors.
-        val leaks = log.count { "PII-" in it.detail.orEmpty() } + rows.count { "PII-" in it.lastError.orEmpty() }
-        if (leaks > 0) problems += "$leaks log entries or errors contain an input or output value (PII-)"
-
-        val known = setOf(
-            SagaEvents.CREATED, SagaEvents.LOCK_EXPIRED, SagaEvents.LATE_RESULT_IGNORED, SagaEvents.RECORD_FAILED,
-            SagaEvents.RESUME_FAILED,
-            SagaEvents.MANUAL_RETRY, SagaEvents.MANUAL_DONE, SagaEvents.MANUAL_ABORT, SagaEvents.MANUAL_COMPENSATED,
-            SagaEvents.WAIT_STARTED, SagaEvents.WAIT_TIMED_OUT, SagaEvents.SIGNAL_RECEIVED, SagaEvents.CANCEL_REQUESTED,
-            SagaEvents.KEY_EXPIRED, SagaEvents.FINISHED, SagaEvents.HOOK_FAILED, SagaEvents.CANCELLED, SagaEvents.NOT_CALLED,
-            SagaEvents.NOTHING_TO_UNDO,
-        )
-        val outcome = Regex("(EXECUTE|CHECK|COMPENSATE):[A-Za-z]+")
-        log.map { it.event }.distinct().filterNot { it in known || outcome.matches(it) }
-            .forEach { problems += "unknown event in the log: $it" }
-
-        // The listeners were told only what was committed: each event is a log entry, at most once. Except an
-        // ignored signal that repeats the saga's latest entry: reported, but not written again (see SagaListener).
-        // It must repeat an entry that was written: the same saga, step and detail, no later than it.
-        // Matched on the detail too: virtual time stands still between two delays, so two events of a saga often
-        // share an instant (an ignored repeat and the signal consumed, say).
-        // The cut at MAX_TEXT can split a surrogate pair, whose lone half PostgreSQL's driver stores as '?': see
-        // withoutCutEnd.
-        fun SagaLogEntry.id() = "$sagaId|$at|$stepIndex|$event|${detail?.take(SagaRepository.MAX_TEXT)?.let(::withoutCutEnd)}"
-        val written = log.groupingBy { it.id() }.eachCount()
-        val signalsWritten = log.filter { it.event == SagaEvents.SIGNAL_RECEIVED }
-            .groupBy({ "${it.sagaId}|${it.stepIndex}|${it.detail}" }, { it.at })
-        fun repeatsWritten(e: SagaEvent) =
-            e.entry.event == SagaEvents.SIGNAL_RECEIVED && e.entry.detail.orEmpty().startsWith("ignored:") &&
-                signalsWritten["${e.entry.sagaId}|${e.entry.stepIndex}|${e.entry.detail}"].orEmpty().any { it <= e.entry.at }
-        reported.groupBy { it.entry.id() }.forEach { (key, events) ->
-            val entries = written[key] ?: 0
-            // Reported more often than written: the extra ones must be repeats (one may share its instant with the
-            // entry it repeats).
-            if (events.size > entries && !events.all(::repeatsWritten)) {
-                problems += "${keyOf(events.first().entry.sagaId)}: reported ${events.size} times, but $entries log entries: $key"
-            }
-        }
-        if (reported.any { "PII-" in it.entry.detail.orEmpty() }) problems += "a reported event contains a value (PII-)"
-        if (reported.any { it.entry.event == SagaEvents.CREATED }) problems += "a creation was reported"
-
-        val createdEvents = log.count { it.event == SagaEvents.CREATED }
-        if (createdEvents != sagaCount) problems += "expected $sagaCount CREATED events, found $createdEvents"
-
-        // To investigate a failed run: the history of the first sagas that broke an invariant.
-        val histories = problems.mapNotNull { Regex("^(ITEM_[A-Z]+-[0-9]+):").find(it)?.groupValues?.get(1) }.distinct().take(2)
-            .map { k ->
-                val id = created.first { it.key == k }.id
-                "History of $k:\n" + db.history(id).joinToString("\n") {
-                    "  ${it.at} ${it.stepIndex} ${it.event} ${it.actor ?: ""} ${it.detail?.take(150)}"
-                }
-            }
-        return problems + histories
-    }
 
     /**
      * The shapes the runs must reach between them, or the invariants checked prove little. Those in [commonShapes]
@@ -864,7 +487,7 @@ class SagaWorld(
 
     private fun summary(sagas: List<SagaRecord>, log: List<SagaLogEntry>) = buildString {
         appendLine("Sagas:\n${stateHistogram(sagas)}")
-        counters.toSortedMap().forEach { (what, n) -> appendLine("  %-40s %6d".format(what, n.get())) }
+        world.counters.toSortedMap().forEach { (what, n) -> appendLine("  %-40s %6d".format(what, n.get())) }
         val checksFailing = log.filter { it.detail.orEmpty().startsWith("Check keeps failing") }.distinctBy { it.sagaId }.size
         appendLine("  %-40s %6d".format("sagas stuck by a check that kept failing", checksFailing))
         appendLine("Events:")
@@ -872,6 +495,3 @@ class SagaWorld(
             .forEach { (event, n) -> appendLine("  %-40s %6d".format(event, n)) }
     }
 }
-
-/** A text cut at [SagaRepository.MAX_TEXT] without its last character, which the cut may have split and a store changed. */
-private fun withoutCutEnd(text: String) = if (text.length == SagaRepository.MAX_TEXT) text.dropLast(1) else text
