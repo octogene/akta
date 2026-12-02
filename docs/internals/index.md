@@ -252,4 +252,4 @@ Every action goes through `manual()`:
 | change signal delivery | `SagaSignals.deliver`, `SagaMachine.arrival` / `useOfStored` |
 | touch transactions or the order of writes | `SagaEngine.claimTx` / `recordTx`, `SagaStore` |
 
-Run `./gradlew test`, `:akta-exposed:stressTest` (PostgreSQL in Testcontainers) and `:akta-core:check` (`explicitApi`) before a commit. `./gradlew test` includes the in-memory simulation (`akta-core/src/test/kotlin/dev/octogene/akta/simulation`): its world mirrors `SagaStressIT`'s, so a new failure, step shape or invariant goes in both.
+Run `./gradlew test`, `:akta-exposed:stressTest` (PostgreSQL in Testcontainers) and `:akta-core:check` (`explicitApi`) before a commit. The stress test's world is `SagaWorld`, in `akta-simulation`: `./gradlew test` runs it in memory, `stressTest` against PostgreSQL. A new failure, step shape or invariant added to it is covered by both.

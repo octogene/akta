@@ -11,7 +11,7 @@ import kotlin.test.fail
  * `saga.sagas` and `saga.pods`) replays it exactly, as often as needed to debug it.
  *
  * Options: -Dsaga.runs=40 -Dsaga.sagas=40 -Dsaga.pods=3 -Dsaga.seed=42 (the first seed; run n uses seed + n).
- * For a long hunt: `./gradlew :akta-core:test --tests '*SagaSimulationTest*' -Dsaga.runs=5000`.
+ * For a long hunt: `./gradlew :akta-simulation:test --tests '*SagaSimulationTest*' -Dsaga.runs=5000`.
  */
 class SagaSimulationTest {
     private val runs = System.getProperty("saga.runs")?.toInt() ?: 40

@@ -32,6 +32,8 @@ dependencies {
     testImplementation(libs.testcontainers.postgresql)
     testRuntimeOnly(libs.postgresql)
     testImplementation(libs.hikaricp)
+    // SagaStressIT runs the world of akta-simulation against PostgreSQL.
+    testImplementation(project(":akta-simulation"))
 }
 
 tasks.test {

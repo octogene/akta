@@ -45,11 +45,11 @@ jobs:
           java-version: "17"
       - uses: gradle/actions/setup-gradle@v4
       - run: >-
-          ./gradlew :akta-core:test --tests 'dev.octogene.akta.simulation.*'
+          ./gradlew :akta-simulation:test
           -Dsaga.runs=20000 -Dsaga.iterations=20000
       - if: failure()
         uses: actions/upload-artifact@v4
         with:
           name: simulation-reports
-          path: akta-core/build/reports/tests/
+          path: akta-simulation/build/reports/tests/
           retention-days: 14

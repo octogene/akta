@@ -11,4 +11,5 @@ dependencyResolutionManagement {
 // akta-ktor: an admin API for operators, mounted in a Ktor application.
 // akta-ktor-console: an operators' console, HTML pages with htmx, mounted the same way.
 // akta-benchmarks: JMH benchmarks of the engine, in memory and against PostgreSQL. Not published.
-include("akta-core", "akta-exposed", "akta-ktor", "akta-ktor-console", "akta-benchmarks")
+// akta-simulation: the stress tests' world, run in memory and replayable; akta-exposed runs it against PostgreSQL. Not published.
+include("akta-core", "akta-exposed", "akta-ktor", "akta-ktor-console", "akta-benchmarks", "akta-simulation")
