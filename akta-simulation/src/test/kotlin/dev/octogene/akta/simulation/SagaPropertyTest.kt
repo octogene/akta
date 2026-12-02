@@ -9,6 +9,9 @@ import io.kotest.property.checkAll
 import kotlinx.coroutines.runBlocking
 import org.junit.jupiter.api.Test
 import kotlin.random.Random
+import kotlin.time.Duration
+import kotlin.time.Duration.Companion.minutes
+import kotlin.time.TimeSource
 
 /**
  * [SagaSimulation] driven by a script of choices that kotest generates: which call fails and how, which pod
@@ -36,15 +39,18 @@ class SagaPropertyTest {
             Arb.int(1..3), // pods
             Arb.list(Arb.int(0..999), 0..400), // the script: 0 is the uneventful choice
         ) { sagas, pods, script ->
-            if (run(Scenario(sagas, pods, script)).problems.isNotEmpty()) {
-                val smallest = minimize(Scenario(sagas, pods, script))
-                val result = run(smallest)
-                throw AssertionError(
-                    "${smallest.sagas} sagas, ${smallest.pods} pods, after these faults:\n" +
-                        result.events.joinToString("\n") { "  $it" } +
-                        "\n\nInvariants broken:\n" + result.problems.joinToString("\n") +
-                        "\n\nScript: ${smallest.script}",
-                )
+            if (fails(Scenario(sagas, pods, script))) {
+                val (smallest, complete) = minimize(Scenario(sagas, pods, script))
+                val header = "${smallest.sagas} sagas, ${smallest.pods} pods" +
+                    (if (complete) "" else " (not fully minimized: out of time)")
+                val details = try {
+                    val result = run(smallest)
+                    ", after these faults:\n" + result.events.joinToString("\n") { "  $it" } +
+                        "\n\nInvariants broken:\n" + result.problems.take(50).joinToString("\n")
+                } catch (e: Throwable) {
+                    ": the run threw ${e.stackTraceToString().take(4000)}"
+                }
+                throw AssertionError("$header$details\n\nScript: ${smallest.script}")
             }
         }
         Unit
@@ -55,26 +61,38 @@ class SagaPropertyTest {
     private fun run(scenario: Scenario) =
         SagaSimulation(ScriptedChoices(scenario.script), sagaCount = scenario.sagas, podCount = scenario.pods).run()
 
-    private fun fails(scenario: Scenario) = run(scenario).problems.isNotEmpty()
+    /** Whether [scenario] breaks an invariant, or throws (runTest's timeout, an exception out of the world). */
+    private fun fails(scenario: Scenario) = try {
+        run(scenario).problems.isNotEmpty()
+    } catch (_: Throwable) {
+        true
+    }
 
     /**
      * A failing [scenario] made as small as it can be while it still fails: fewer sagas and pods, then each choice
      * set to 0 (uneventful) in turn, until nothing more can be calmed. A choice is calmed in place, so the ones after
-     * it still make the same decisions. Each run takes milliseconds.
+     * it still make the same decisions. Most runs take milliseconds, but one where a saga never finishes runs to the
+     * simulation's time limit: so minimizing stops after [budget], with the smallest scenario found so far. Returns
+     * it, and whether it was minimized to the end.
      */
-    private fun minimize(scenario: Scenario): Scenario {
+    private fun minimize(scenario: Scenario, budget: Duration = 3.minutes): Pair<Scenario, Boolean> {
+        val deadline = TimeSource.Monotonic.markNow() + budget
         var best = scenario
         var changed = true
         while (changed) {
             changed = false
-            for (smaller in listOf(best.copy(sagas = best.sagas - 1), best.copy(pods = best.pods - 1))) {
-                if (smaller.sagas >= 1 && smaller.pods >= 1 && fails(smaller)) {
-                    best = smaller
+            // Each candidate from the current best, so a reduction accepted is kept.
+            for (smaller in listOf<(Scenario) -> Scenario>({ it.copy(sagas = it.sagas - 1) }, { it.copy(pods = it.pods - 1) })) {
+                if (deadline.hasPassedNow()) return best.trimmed() to false
+                val candidate = smaller(best)
+                if (candidate.sagas >= 1 && candidate.pods >= 1 && fails(candidate)) {
+                    best = candidate
                     changed = true
                 }
             }
             for (i in best.script.indices.reversed()) {
                 if (best.script[i] == 0) continue
+                if (deadline.hasPassedNow()) return best.trimmed() to false
                 val calmer = best.copy(script = best.script.toMutableList().also { it[i] = 0 })
                 if (fails(calmer)) {
                     best = calmer
@@ -82,6 +100,8 @@ class SagaPropertyTest {
                 }
             }
         }
-        return best.copy(script = best.script.dropLastWhile { it == 0 })
+        return best.trimmed() to true
     }
+
+    private fun Scenario.trimmed() = copy(script = script.dropLastWhile { it == 0 })
 }

@@ -27,11 +27,17 @@ class SagaSimulationTest {
         val started = System.nanoTime()
         for (n in 0 until runs) {
             val seed = firstSeed + n
-            val result = SagaSimulation(SeededChoices(seed), sagaCount = sagas, podCount = pods).run()
+            val replay = "Seed $seed: replay with -Dsaga.seed=$seed -Dsaga.runs=1 -Dsaga.sagas=$sagas -Dsaga.pods=$pods"
+            // A run that throws (runTest's timeout, an exception out of the world) fails its seed too, and names it.
+            val result = try {
+                SagaSimulation(SeededChoices(seed), sagaCount = sagas, podCount = pods).run()
+            } catch (e: Throwable) {
+                failed += "$replay\nthe run threw: ${e.stackTraceToString().take(4000)}"
+                if (failed.size >= 3) break else continue
+            }
             result.shapes.forEach { (shape, count) -> reached.merge(shape, count, Int::plus) }
             if (result.problems.isNotEmpty()) {
-                failed += "Seed $seed: replay with -Dsaga.seed=$seed -Dsaga.runs=1 -Dsaga.sagas=$sagas -Dsaga.pods=$pods\n" +
-                    result.problems.take(30).joinToString("\n") + "\n" + result.summary
+                failed += "$replay\n" + result.problems.take(30).joinToString("\n") + "\n" + result.summary
                 if (failed.size >= 3) break
             }
         }
