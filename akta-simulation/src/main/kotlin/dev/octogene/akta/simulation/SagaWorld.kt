@@ -122,14 +122,17 @@ class SagaWorld(
     /** The first type is the one a calm script creates (see [ScriptedChoices]). */
     private val types = listOf(
         type("ITEM_SETUP", weight = 35, call("stock"), call("booking", keys = true), call("promo")), // booking: replayed, never checked
-        type("ITEM_EXIT", weight = 15, call("unstock"), call("archive")),
+        type("ITEM_EXIT", weight = 15, call("unstock"), call("archive")), // new: the previous version does not know it
         type("ITEM_PAY", weight = 20, call("charge"), waitFor("payment", after = "charge"), call("ship")),
         type("ITEM_NOTIFY", weight = 15, call("notify", final = true), call("label")), // a refusal of label: nothing to undo, then onFailed
         type("ITEM_APPROVE", weight = 15, waitFor("approval"), call("grant"), waitFor("receipt", after = "grant")),
     ).associateBy { it.name }
 
-    /** The types pod-1 knows: it runs a previous version (a rolling deploy), and leaves the others' sagas to the rest. */
-    private val previousVersionTypes = setOf("ITEM_SETUP")
+    /**
+     * The types pod-1 knows: it runs the previous version, from before ITEM_EXIT (a rolling deploy). It leaves those
+     * sagas to the other pods.
+     */
+    private val previousVersionTypes = types.keys - "ITEM_EXIT"
 
     /** The business change of the hooks, in the engine's transaction; throws sometimes, after writing. */
     private fun hook(key: String, status: String) {
