@@ -153,19 +153,37 @@ class SagaWorld(
      * all finished. Then call [result].
      */
     suspend fun simulate(clock: Clock, timeLimit: Duration): Boolean = coroutineScope {
-        val requests = launch { requests(clock) }
+        // Each machine reads its own clock (see skewed); the time limit is [clock]'s.
+        val requestsClock = skewed(clock, "the requests' pod")
+        val requests = launch { requests(requestsClock) }
         val workers = (1..podCount).map { n ->
             val known = if (n == 1 && podCount > 1) previousVersionTypes else types.keys
-            launch { restarting { pod(newEngine(clock, known)) } }
-        } +
-            launch { restarting { operator(newEngine(clock)) } } +
-            launch { listener(newEngine(clock), clock) }
+            val podClock = skewed(clock, "pod-$n")
+            launch { restarting { pod(newEngine(podClock, known)) } }
+        } + skewed(clock, "the operator's pod").let { operatorClock ->
+            launch { restarting { operator(newEngine(operatorClock)) } }
+        } + skewed(clock, "the listener's pod").let { listenerClock ->
+            launch { listener(newEngine(listenerClock), listenerClock) }
+        }
         val done = withTimeoutOrNull(timeLimit) {
             requests.join()
             while (db.unfinished(ids) + (sagaCount - created.size) > 0) delay(200)
         }
         workers.forEach { it.cancelAndJoin() }
         done != null
+    }
+
+    /**
+     * The clock of a [machine]: [clock], off by up to [Odds.MAX_CLOCK_SKEW] either way, as NTP keeps machines only
+     * roughly in step. Locks are compared with times other pods wrote, so a pod ahead sees them expire early.
+     */
+    private fun skewed(clock: Clock, machine: String): Clock {
+        val skew = dice.millis(Odds.MAX_CLOCK_SKEW.inWholeMilliseconds.toInt()).milliseconds
+        if (skew == Duration.ZERO) return clock
+        val offset = if (dice.chance(0.5, "$machine's clock is behind")) -skew else skew
+        return object : Clock {
+            override fun now() = clock.now() + offset
+        }
     }
 
     /** Every invariant checked, once [simulate] has returned [finished]. */

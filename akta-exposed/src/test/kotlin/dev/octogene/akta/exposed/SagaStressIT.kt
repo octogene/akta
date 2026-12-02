@@ -29,7 +29,8 @@ import kotlin.uuid.Uuid
  * READ COMMITTED are exercised too; the in-memory runs (SagaSimulationTest) cannot cover those.
  *
  * Run with `./gradlew stressTest` (Docker required). Options: -Dsaga.sagas=300 -Dsaga.pods=3
- * -Dsaga.seed=42 -Dsaga.timeout=180 (seconds). Runs are concurrent, so a seed does not replay a
+ * -Dsaga.seed=42 -Dsaga.timeout=180 (seconds) -Dsaga.pool=40 (connections shared by every pod: a small pool makes
+ * them wait for one, as many pods on one database do). Runs are concurrent, so a seed does not replay a
  * run exactly, but it reproduces the same mix of failures.
  */
 @Tag("stress")
@@ -39,12 +40,13 @@ class SagaStressIT {
     private val podCount = System.getProperty("saga.pods")?.toInt() ?: 3
     private val seed = System.getProperty("saga.seed")?.toLong() ?: Random.nextLong()
     private val timeout = (System.getProperty("saga.timeout")?.toLong() ?: 180).seconds
+    private val poolSize = System.getProperty("saga.pool")?.toInt() ?: 40
 
     private val pg = PostgresFixture(durable = false)
 
     @BeforeAll
     fun start() {
-        pg.start(poolSize = 40)
+        pg.start(poolSize = poolSize)
         pg.resetSchema(
             "CREATE TABLE item (key text PRIMARY KEY, status text NOT NULL, hook_runs int NOT NULL DEFAULT 0)",
         )
@@ -88,7 +90,7 @@ class SagaStressIT {
 
     @Test
     fun `random failures never break the invariants`() {
-        println("SagaStressIT: $sagaCount sagas, $podCount pods, seed $seed (rerun with -Dsaga.seed=$seed)")
+        println("SagaStressIT: $sagaCount sagas, $podCount pods, $poolSize connections, seed $seed (rerun with -Dsaga.seed=$seed)")
         val world = SagaWorld(SeededChoices(seed), sagaCount, podCount, PostgresDatabase())
         val started = System.nanoTime()
         // Several threads, as on a real server.

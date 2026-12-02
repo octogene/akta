@@ -1,7 +1,8 @@
 name: Nightly
 
 # Long hunts for rare interleavings, too slow for every pull request: the stress test against PostgreSQL at a larger
-# size, from four random seeds; and thousands of runs of the in-memory simulation. Each failure names its seed (and the
+# size, each night from new random seeds, with more and more pods contending for fewer and fewer connections; and
+# thousands of runs of the in-memory simulation. Each failure names its seed (and the
 # simulation's replays exactly: see SagaSimulationTest).
 #
 # A failed or timed-out job uploads what it has: the HTML report and XML results of a test that ended (its seed, the
@@ -23,7 +24,11 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        shard: [1, 2, 3, 4]                       # four random seeds
+        include:
+          - { pods: 3, pool: 40 }                 # as in every pull request, larger
+          - { pods: 10, pool: 40 }                # more pods racing for the same sagas
+          - { pods: 20, pool: 10 }                # and waiting for a connection
+          - { pods: 20, pool: 4 }                 # a pool far smaller than the pods
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-java@v4
@@ -34,11 +39,11 @@ jobs:
       - run: |
           mkdir -p build/hang
           ( sleep 2100; for pid in $(jps -l | awk '/GradleWorkerMain/ {print $1}'); do jstack -l "$pid" > "build/hang/threads-$pid.txt"; done ) &
-          ./gradlew :akta-exposed:stressTest -Dsaga.sagas=1500 -Dsaga.timeout=1200
+          ./gradlew :akta-exposed:stressTest -Dsaga.sagas=1500 -Dsaga.pods=${{ matrix.pods }} -Dsaga.pool=${{ matrix.pool }} -Dsaga.timeout=1200
       - if: failure() || cancelled()
         uses: actions/upload-artifact@v4
         with:
-          name: stress-reports-${{ matrix.shard }}
+          name: stress-reports-${{ matrix.pods }}-pods-${{ matrix.pool }}-connections
           path: |
             akta-exposed/build/reports/tests/stressTest/
             akta-exposed/build/test-results/stressTest/

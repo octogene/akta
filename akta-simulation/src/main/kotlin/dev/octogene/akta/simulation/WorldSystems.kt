@@ -84,6 +84,12 @@ internal object Odds {
 
     /** The operator, on a step: markDone when applied, retry when not; rather than abort. */
     const val OPERATOR_CONTINUES = 0.7
+
+    /**
+     * How far apart two machines' clocks may be: a fifth of the world's 1-second callLock, as a drift of a few
+     * seconds next to the default 35-second one, which docs/operations/timing.md calls harmless.
+     */
+    val MAX_CLOCK_SKEW = 200.milliseconds
 }
 
 /** What the parts of a world share: its [dice], and what they note as the run goes. Thread-safe. */
