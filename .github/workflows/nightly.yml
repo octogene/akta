@@ -3,6 +3,11 @@ name: Nightly
 # Long hunts for rare interleavings, too slow for every pull request: the stress test against PostgreSQL at a larger
 # size, from four random seeds; and thousands of runs of the in-memory simulation. Each failure names its seed (and the
 # simulation's replays exactly: see SagaSimulationTest).
+#
+# A failed or timed-out job uploads what it has: the HTML report and XML results of a test that ended (its seed, the
+# invariants broken, the history of the sagas that broke them), and the thread dumps of a test that never ended.
+# Gradle writes a test's report only once it ends, so a hang leaves none: 5 minutes before the job's limit, a
+# watchdog dumps the threads of the test JVMs (GradleWorkerMain), where a deadlock shows.
 on:
   schedule:
     - cron: "17 3 * * *"
@@ -26,12 +31,18 @@ jobs:
           distribution: temurin
           java-version: "17"
       - uses: gradle/actions/setup-gradle@v4
-      - run: ./gradlew :akta-exposed:stressTest -Dsaga.sagas=1500 -Dsaga.timeout=1200
-      - if: failure()
+      - run: |
+          mkdir -p build/hang
+          ( sleep 2100; for pid in $(jps -l | awk '/GradleWorkerMain/ {print $1}'); do jstack -l "$pid" > "build/hang/threads-$pid.txt"; done ) &
+          ./gradlew :akta-exposed:stressTest -Dsaga.sagas=1500 -Dsaga.timeout=1200
+      - if: failure() || cancelled()
         uses: actions/upload-artifact@v4
         with:
           name: stress-reports-${{ matrix.shard }}
-          path: akta-exposed/build/reports/tests/
+          path: |
+            akta-exposed/build/reports/tests/stressTest/
+            akta-exposed/build/test-results/stressTest/
+            build/hang/
           retention-days: 14
 
   simulation:
@@ -44,12 +55,16 @@ jobs:
           distribution: temurin
           java-version: "17"
       - uses: gradle/actions/setup-gradle@v4
-      - run: >-
-          ./gradlew :akta-simulation:test
-          -Dsaga.runs=20000 -Dsaga.iterations=20000
-      - if: failure()
+      - run: |
+          mkdir -p build/hang
+          ( sleep 2100; for pid in $(jps -l | awk '/GradleWorkerMain/ {print $1}'); do jstack -l "$pid" > "build/hang/threads-$pid.txt"; done ) &
+          ./gradlew :akta-simulation:test -Dsaga.runs=20000 -Dsaga.iterations=20000
+      - if: failure() || cancelled()
         uses: actions/upload-artifact@v4
         with:
           name: simulation-reports
-          path: akta-simulation/build/reports/tests/
+          path: |
+            akta-simulation/build/reports/tests/test/
+            akta-simulation/build/test-results/test/
+            build/hang/
           retention-days: 14
