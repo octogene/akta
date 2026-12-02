@@ -1,0 +1,55 @@
+name: Nightly
+
+# Long hunts for rare interleavings, too slow for every pull request: the stress test against PostgreSQL at a larger
+# size, from four random seeds; and thousands of runs of the in-memory simulation. Each failure names its seed (and the
+# simulation's replays exactly: see SagaSimulationTest).
+on:
+  schedule:
+    - cron: "17 3 * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  stress:
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2, 3, 4]                       # four random seeds
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+      - uses: gradle/actions/setup-gradle@v4
+      - run: ./gradlew :akta-exposed:stressTest -Dsaga.sagas=1500 -Dsaga.timeout=1200
+      - if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: stress-reports-${{ matrix.shard }}
+          path: akta-exposed/build/reports/tests/
+          retention-days: 14
+
+  simulation:
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+      - uses: gradle/actions/setup-gradle@v4
+      - run: >-
+          ./gradlew :akta-core:test --tests 'dev.octogene.akta.simulation.*'
+          -Dsaga.runs=20000 -Dsaga.iterations=20000
+      - if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: simulation-reports
+          path: akta-core/build/reports/tests/
+          retention-days: 14

@@ -24,6 +24,9 @@ dependencies {
     api(libs.kotlinx.serialization.json)
 
     testImplementation(kotlin("test"))
+    // The simulation: one thread and virtual time (SagaSimulation); its property test shrinks a failing run.
+    testImplementation(libs.kotlinx.coroutines.test)
+    testImplementation(libs.kotest.property)
     testImplementation(platform(libs.junit.bom))
     testImplementation(libs.junit.jupiter)
     testRuntimeOnly(libs.junit.platform.launcher)
@@ -31,6 +34,10 @@ dependencies {
 
 tasks.test {
     useJUnitPlatform()
+    // Forward -Dsaga.* options to the simulation (e.g. -Dsaga.runs=2000, -Dsaga.seed=42): see SagaSimulationTest.
+    System.getProperties().filterKeys { (it as String).startsWith("saga.") }
+        .forEach { (k, v) -> systemProperty(k as String, v) }
+    if (System.getProperties().keys.any { (it as String).startsWith("saga.") }) outputs.upToDateWhen { false }
 }
 
 publishing {
