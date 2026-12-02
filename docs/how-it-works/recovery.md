@@ -59,6 +59,8 @@ The data a saga stores must stay readable by both versions while they run side b
 
 Locks are compared with times written by other pods, so the pods' clocks must agree (NTP). A drift of a few seconds is harmless next to a 35-second `callLock`.
 
+The stress tests run every pod on a clock of its own, up to a fifth of `callLock` off. They also show where the limit is: once two pods' clocks are further apart than `callLock`, a pod can see a lock as expired while its call is still in flight. It then checks too early, finds nothing yet, and calls again.
+
 ## Connections
 
 A saga holds a connection only during its short transactions. `resumeDue` may hold up to `concurrency` of them at once. Keep it well below the connection pool size, leaving room for the application's own requests.
