@@ -22,11 +22,10 @@ import dev.octogene.akta.SignalStep
 import dev.octogene.akta.StepNotSent
 import dev.octogene.akta.StepProgress
 import dev.octogene.akta.StepRejected
+import dev.octogene.akta.StepResultRecord
 import dev.octogene.akta.StepStatus
 import dev.octogene.akta.StuckCursor
 import dev.octogene.akta.StuckReason
-import dev.octogene.akta.memory.InMemorySagaRepository
-import dev.octogene.akta.memory.InMemorySagaTransactions
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.cancel
@@ -38,112 +37,77 @@ import kotlinx.coroutines.isActive
 import kotlinx.coroutines.job
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Semaphore
-import kotlinx.coroutines.test.TestScope
-import kotlinx.coroutines.test.runTest
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
 import java.io.IOException
 import java.sql.SQLException
+import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.ConcurrentLinkedQueue
+import java.util.concurrent.CopyOnWriteArrayList
+import java.util.concurrent.atomic.AtomicInteger
 import kotlin.coroutines.AbstractCoroutineContextElement
 import kotlin.coroutines.CoroutineContext
 import kotlin.coroutines.cancellation.CancellationException
-import kotlin.math.roundToInt
-import kotlin.random.Random
 import kotlin.reflect.typeOf
 import kotlin.time.Clock
 import kotlin.time.Duration
-import kotlin.time.Duration.Companion.hours
 import kotlin.time.Duration.Companion.milliseconds
-import kotlin.time.Duration.Companion.minutes
 import kotlin.time.Duration.Companion.seconds
-import kotlin.time.Instant
 import kotlin.uuid.Uuid
 
-/** Where every choice of a simulation comes from: the same choices, the same run. */
-internal fun interface Choices {
-    /** A number in `0 until bound`. */
-    fun next(bound: Int): Int
-}
-
-/** Choices drawn from a seeded [Random]: a seed replays its run exactly. */
-internal class SeededChoices(seed: Long) : Choices {
-    private val random = Random(seed)
-
-    override fun next(bound: Int) = random.nextInt(bound)
-}
-
 /**
- * Choices read from [script], then 0 once it is used up. 0 is the uneventful choice everywhere (see [Dice]), so a
- * shorter script, or smaller numbers in it, is a calmer run: what a property test shrinks a failure towards.
+ * The store under a [SagaWorld]: the engine's tables, and the item table its hooks write. In memory for
+ * SagaSimulation, PostgreSQL for SagaStressIT.
  */
-internal class ScriptedChoices(private val script: List<Int>) : Choices {
-    var used = 0
-        private set
+interface WorldDatabase {
+    /** The engine's transactions, also the requests' business ones: the items written in one roll back with it. */
+    val transactions: SagaTransactions
 
-    override fun next(bound: Int) = if (used < script.size) Math.floorMod(script[used++], bound) else 0
+    /** The repository of one engine: each pod has its own. */
+    fun repository(): SagaRepository
+
+    /** In a transaction of [transactions]: the item a saga is created for, PENDING. */
+    fun insertItem(key: String)
+
+    /** In a transaction of [transactions]: a hook's business change, the item's new [status], one more hook run. */
+    fun hookRan(key: String, status: String)
+
+    /** Which of [ids] are RUNNING: the sagas the providers may send events to. */
+    fun running(ids: List<Uuid>): Set<Uuid>
+
+    /** How many of [ids] are unfinished. */
+    fun unfinished(ids: List<Uuid>): Int
+
+    // At the end of a run, for the checks.
+    fun sagas(ids: List<Uuid>): List<SagaRecord>
+    fun stepResults(id: Uuid): List<StepResultRecord>
+    fun history(id: Uuid): List<SagaLogEntry>
+    fun items(): Map<String, Item>
 }
 
-/**
- * The simulation's decisions, from [choices]. A 0 drawn means: nothing happens, no delay, the first option. Each other
- * decision is noted in [events], in order: what a failing run went through, in words.
- */
-internal class Dice(private val choices: Choices) {
-    val events = mutableListOf<String>()
-
-    /** True with probability [p]: then [what] happened. */
-    fun chance(p: Double, what: String): Boolean =
-        (choices.next(1000) >= 1000 - (p * 1000).roundToInt()).also { if (it) events += what }
-
-    fun millis(max: Int): Long = choices.next(max + 1).toLong()
-
-    /** Picks a key with probability proportional to its weight; the first key is the uneventful one. */
-    fun <T> pick(weights: Map<T, Int>, what: String): T {
-        var n = choices.next(weights.values.sum())
-        for ((value, weight) in weights) {
-            n -= weight
-            if (n < 0) return value.also { if (it != weights.keys.first()) events += "$what: $it" }
-        }
-        error("unreachable")
-    }
-}
-
-/** What a run of [SagaSimulation] found. */
-internal class SimulationResult(
-    /** Invariants broken, with the history of the first sagas that broke them. Empty when the run is correct. */
-    val problems: List<String>,
-    /** Everything that happened, saga ids replaced by keys: two runs with the same choices have the same trace. */
-    val trace: String,
-    /** How often each shape of interest was reached (see [SagaSimulation.shapes]). */
-    val shapes: Map<String, Int>,
-    val summary: String,
-    /** Every decision of the run but the uneventful ones, in order (see [Dice.events]). */
-    val events: List<String>,
-)
+/** A row of the item table. */
+data class Item(val status: String, val hookRuns: Int = 0)
 
 /**
- * The world of SagaStressIT, in memory, on one thread and in virtual time: many sagas, several pods resuming them,
- * an operator resolving the stuck ones from what the external systems hold, a listener delivering providers' events
- * (early, late, twice or never), customers cancelling, and everything failing at random: rejections, requests not
- * sent, lost requests and responses, calls outliving their lock, failing checks and compensations, throwing hooks
- * and onSignal, database failures, and pods dying mid-call.
+ * Many sagas, several pods resuming them, an operator resolving the stuck ones from what the external systems hold,
+ * a listener delivering providers' events (early, late, twice or never), customers cancelling, and everything failing
+ * at random: rejections, requests not sent, lost requests and responses, calls outliving their lock, failing checks
+ * and compensations, throwing hooks and onSignal, database failures, and pods dying mid-call.
  *
- * Every choice comes from [choices], and nothing else varies: coroutines run on a single-threaded test dispatcher, and
- * time is the dispatcher's virtual time. So the same choices replay the same run, exactly, in a fraction of a
- * second: a seed that breaks an invariant can be replayed and debugged, and a property test can shrink a failing
- * script. Transactions never interleave here (each is a plain block on the only thread), unlike PostgreSQL's: the
- * interleavings explored are those between transactions and around calls, where the engine's claim, call and record
- * cycle can race. SagaStressIT keeps covering the real database.
+ * Every choice comes from [choices]. Run on one thread in virtual time and in memory ([SagaSimulation]), the same
+ * choices replay the same run exactly; run on several threads against PostgreSQL (SagaStressIT), it explores the
+ * database's interleavings too, and a seed reproduces the mix of failures, not the run.
  *
- * The external systems record the truth: what was really applied. At the end, every invariant is checked against it.
+ * The external systems record the truth: what was really applied. At the end, every invariant is checked against it
+ * ([result]). A new failure, step shape or invariant added here is covered by both.
  */
-internal class SagaSimulation(
+class SagaWorld(
     choices: Choices,
     private val sagaCount: Int,
     private val podCount: Int,
-    /** How long the sagas have, in virtual time, to finish. */
-    private val timeLimit: Duration = 6.hours,
+    private val db: WorldDatabase,
 ) {
     private val dice = Dice(choices)
 
@@ -156,40 +120,20 @@ internal class SagaSimulation(
         resumeFailureDelay = 300.milliseconds,
     )
 
-    private val violations = mutableListOf<String>()
-    private val counters = sortedMapOf<String, Int>()
-    private fun count(what: String) = counters.merge(what, 1, Int::plus)
+    private val violations = ConcurrentLinkedQueue<String>()
+    private val counters = ConcurrentHashMap<String, AtomicInteger>()
+    private fun count(what: String) = counters.computeIfAbsent(what) { AtomicInteger() }.incrementAndGet()
 
     /** Every event the listeners were told about, from every engine. */
-    private val reported = mutableListOf<SagaEvent>()
+    private val reported = ConcurrentLinkedQueue<SagaEvent>()
 
-    private val repository = InMemorySagaRepository()
-    private val database = InMemorySagaTransactions(repository)
+    /** A saga created by a request. */
+    private class Created(val id: Uuid, val type: String, val key: String, val request: ItemRequest)
 
-    /** The sagas created so far, in order: (id, type, key). */
-    private val created = mutableListOf<Triple<Uuid, String, String>>()
+    /** The sagas created so far, in order. */
+    private val created = CopyOnWriteArrayList<Created>()
 
-    // ---- The business data -------------------------------------------------------------------------
-
-    /** The item table of SagaStressIT: written by the hooks, in the engine's transactions. */
-    private data class Item(val status: String, val hookRuns: Int = 0)
-
-    private var items = HashMap<String, Item>()
-
-    /** The database's transactions, the items included: a block that throws leaves both as they were. */
-    private inner class WithItems(private val inner: SagaTransactions) : SagaTransactions {
-        override suspend fun <T> inTransaction(block: () -> T): T = inner.inTransaction {
-            val before = HashMap(items)
-            try {
-                block()
-            } catch (e: Throwable) {
-                items = before
-                throw e
-            }
-        }
-    }
-
-    private val business = WithItems(database)
+    private val ids get() = created.map { it.id }
 
     // ---- The simulated world ----------------------------------------------------------------------
 
@@ -212,6 +156,7 @@ internal class SagaSimulation(
         private val remembered = HashMap<String, Effect>()
         private var counter = 0
 
+        @Synchronized
         fun apply(key: String, request: ItemRequest, idempotencyKey: String? = null): Effect {
             if (keys) remembered[checkNotNull(idempotencyKey)]?.let { return it }
             applied[key]?.let { violations += "$key: $name applied a second time (already ${it.ref}): duplicate" }
@@ -222,19 +167,24 @@ internal class SagaSimulation(
             }
         }
 
+        @Synchronized
         fun remove(key: String) {
             applied.remove(key)
         }
 
+        @Synchronized
         fun remembers(idempotencyKey: String) = keys && idempotencyKey in remembered
 
+        @Synchronized
         fun lookup(key: String): Effect? = applied[key]
 
         /** A refusal the system keeps a record of: a check finds it. */
+        @Synchronized
         fun refuse(key: String) {
             if (key !in applied) refused += key
         }
 
+        @Synchronized
         fun refuses(key: String) = key in refused
     }
 
@@ -396,11 +346,13 @@ internal class SagaSimulation(
         private var counter = 0
 
         /** Decides the event of [key] the first time: null when it was already decided. */
+        @Synchronized
         fun decide(key: String, customer: String): PaymentEvent? {
             if (key in decided) return null
             return PaymentEvent("$prefix-${++counter}", succeeded = !dice.chance(0.15, "$key: $prefix declined"), customer).also { decided[key] = it }
         }
 
+        @Synchronized
         fun lookup(key: String): PaymentEvent? = decided[key]
     }
 
@@ -453,8 +405,7 @@ internal class SagaSimulation(
 
     /** The business change of the hooks, in the engine's transaction; throws sometimes, after writing. */
     private fun hook(key: String, status: String) {
-        val item = items.getValue(key)
-        items[key] = item.copy(status = status, hookRuns = item.hookRuns + 1)
+        db.hookRan(key, status)
         if (dice.chance(hookFailure, "$key: the hook throws")) error("hook failed for $key")
     }
 
@@ -495,28 +446,11 @@ internal class SagaSimulation(
 
     // ---- The run ------------------------------------------------------------------------------------
 
-    /** Runs the simulation to its end, and checks every invariant. */
-    fun run(): SimulationResult {
-        var finished = false
-        runTest(timeout = 5.minutes) {
-            val start = Instant.parse("2026-01-01T00:00:00Z")
-            // The dispatcher's virtual time: delays and withTimeout move it, and only they do.
-            val clock = object : Clock {
-                override fun now() = start + testScheduler.currentTime.milliseconds
-            }
-            finished = simulate(clock)
-        }
-        if (!finished) violations += "Not every saga finished within $timeLimit of virtual time:\n${stateHistogram()}"
-        return SimulationResult(checkInvariants(), trace(), shapes(), summary(), dice.events.toList())
-    }
-
-    /** An engine as deployed in one pod: [types] are the saga types its version knows. */
-    private fun newEngine(clock: Clock, types: Set<String> = stepsByType.keys) = SagaEngine(
-        FlakyTransactions(business), repository, definitions.filterKeys { it in types }.values.toList(), serializer, config,
-        clock = clock, listeners = listOf(SagaListener { reported += it }),
-    )
-
-    private suspend fun TestScope.simulate(clock: Clock): Boolean = coroutineScope {
+    /**
+     * Runs the sagas until every one has finished, or [timeLimit] has passed on [clock]'s dispatcher: true if they
+     * all finished. Then call [result].
+     */
+    suspend fun simulate(clock: Clock, timeLimit: Duration): Boolean = coroutineScope {
         val requests = launch { requests(clock) }
         // pod-1 runs the previous version, which does not know ITEM_EXIT yet.
         val workers = (1..podCount).map { n ->
@@ -527,11 +461,29 @@ internal class SagaSimulation(
             launch { listener(newEngine(clock), clock) }
         val done = withTimeoutOrNull(timeLimit) {
             requests.join()
-            while (unfinished() > 0) delay(200)
+            while (db.unfinished(ids) + (sagaCount - created.size) > 0) delay(200)
         }
         workers.forEach { it.cancelAndJoin() }
         done != null
     }
+
+    /** Every invariant checked, once [simulate] has returned [finished]. */
+    fun result(finished: Boolean): SimulationResult {
+        val sagas = db.sagas(ids)
+        val log = ids.flatMap { db.history(it) }
+        val items = db.items()
+        val problems = buildList {
+            if (!finished) add("Not every saga finished in time:\n${stateHistogram(sagas)}")
+            addAll(checkInvariants(sagas, log, items))
+        }
+        return SimulationResult(problems, shapes(log), summary(sagas, log), dice.events) { trace(sagas, log, items) }
+    }
+
+    /** An engine as deployed in one pod: [types] are the saga types its version knows. */
+    private fun newEngine(clock: Clock, types: Set<String> = stepsByType.keys) = SagaEngine(
+        FlakyTransactions(db.transactions), db.repository(), definitions.filterKeys { it in types }.values.toList(), serializer, config,
+        clock = clock, listeners = listOf(SagaListener { reported += it }),
+    )
 
     /** Runs [body] in a pod; when the pod crashes, starts a new one, until cancelled. */
     private suspend fun restarting(body: suspend () -> Unit) = coroutineScope {
@@ -550,12 +502,13 @@ internal class SagaSimulation(
                 try {
                     val type = dice.pick(typeWeights, "saga $i")
                     val key = "$type-$i"
-                    val id = business.inTransaction {
-                        items[key] = Item("PENDING")
-                        engine.create(definitions.getValue(type), key, ItemRequest("PII-customer-$i", dice.millis(1_000_000)))
+                    val request = ItemRequest("PII-customer-$i", dice.millis(1_000_000))
+                    val id = db.transactions.inTransaction {
+                        db.insertItem(key)
+                        engine.create(definitions.getValue(type), key, request)
                     }
-                    created += Triple(id, type, key)
-                    val request = launchPod {
+                    created += Created(id, type, key, request)
+                    val run = launchPod {
                         try {
                             engine.run(id, clock.now() + dice.millis(100).milliseconds)
                         } catch (e: CancellationException) {
@@ -564,7 +517,7 @@ internal class SagaSimulation(
                             if (!e.isInjected() && !e.isHook()) violations += "$key: the request failed: $e"
                         }
                     }
-                    request.join()
+                    run.join()
                     if (dice.chance(0.1, "$key: the customer will cancel")) launch { customerCancels(engine, id, key) }
                 } finally {
                     permits.release()
@@ -594,14 +547,13 @@ internal class SagaSimulation(
      */
     private suspend fun listener(engine: SagaEngine, clock: Clock): Unit = coroutineScope {
         while (true) {
-            for ((id, type, key) in created.toList()) {
-                val waits = waitsByType[type] ?: continue
-                val saga = repository.find(id) ?: continue
-                if (saga.state != SagaState.RUNNING) continue
-                val input = Json.decodeFromString<ItemRequest>(saga.input!!)
-                for (wait in waits) {
+            val sagas = created.filter { it.type in waitsByType }
+            val running = db.running(sagas.map { it.id })
+            for (saga in sagas.filter { it.id in running }) {
+                val (id, key) = saga.id to saga.key
+                for (wait in waitsByType.getValue(saga.type)) {
                     if (!wait.ready(key)) continue // nothing charged: no payment
-                    val event = wait.provider.decide(key, input.customer) ?: continue
+                    val event = wait.provider.decide(key, saga.request.customer) ?: continue
                     if (dice.chance(0.1, "$key: ${wait.signal} lost")) {
                         count("events lost")
                         continue
@@ -766,22 +718,21 @@ internal class SagaSimulation(
         }
     }
 
-    private fun sagas(): List<SagaRecord> = created.mapNotNull { repository.find(it.first) }
+    private fun keyOf(id: Uuid) = created.firstOrNull { it.id == id }?.key ?: id.toString()
 
-    private fun unfinished() = sagas().count { !it.state.isFinished } + (sagaCount - created.size)
-
-    private fun keyOf(id: Uuid) = created.firstOrNull { it.first == id }?.third ?: id.toString()
+    companion object {
+        val commonShapes = setOf("a check that finds a refusal", "a step with nothing to undo", "a bug in onSignal", "an error with a NUL")
+    }
 
     // ---- Invariants ---------------------------------------------------------------------------------
 
-    private fun checkInvariants(): List<String> {
+    private fun checkInvariants(rows: List<SagaRecord>, log: List<SagaLogEntry>, items: Map<String, Item>): List<String> {
         val problems = violations.toMutableList()
-        val rows = sagas()
         if (rows.size != sagaCount) problems += "expected $sagaCount sagas, found ${rows.size}"
         for (r in rows) {
             val item = items.getValue(r.key)
             // step name -> (output, compensated)
-            val stored = repository.storedResults(r.id).associate { it.stepName to (it.output to (it.compensatedAt != null)) }
+            val stored = db.stepResults(r.id).associate { it.stepName to (it.output to (it.compensatedAt != null)) }
             val steps = stepsByType.getValue(r.type)
             val input = Json.decodeFromString<ItemRequest>(r.input!!)
             if (r.lockedUntil != null || r.stepStatus == StepStatus.IN_PROGRESS) {
@@ -824,7 +775,6 @@ internal class SagaSimulation(
             }
         }
 
-        val log = repository.log
         // Inputs and outputs may hold personal data: none of it may reach the history or the errors.
         val leaks = log.count { "PII-" in it.detail.orEmpty() } + rows.count { "PII-" in it.lastError.orEmpty() }
         if (leaks > 0) problems += "$leaks log entries or errors contain an input or output value (PII-)"
@@ -870,50 +820,52 @@ internal class SagaSimulation(
         // To investigate a failed run: the history of the first sagas that broke an invariant.
         val histories = problems.mapNotNull { Regex("^(ITEM_[A-Z]+-[0-9]+):").find(it)?.groupValues?.get(1) }.distinct().take(2)
             .map { k ->
-                val id = created.first { it.third == k }.first
-                "History of $k:\n" + repository.history(id).joinToString("\n") {
+                val id = created.first { it.key == k }.id
+                "History of $k:\n" + db.history(id).joinToString("\n") {
                     "  ${it.at} ${it.stepIndex} ${it.event} ${it.actor ?: ""} ${it.detail?.take(150)}"
                 }
             }
         return problems + histories
     }
 
-    /** The shapes the runs must reach between them, or the invariants checked prove little. */
-    private fun shapes(): Map<String, Int> {
-        val log = repository.log
-        return mapOf(
-            "a check that finds a refusal" to log.count { it.event == "CHECK:Rejected" && "found refused" in it.detail.orEmpty() },
-            "a step with nothing to undo" to log.count { it.event == SagaEvents.NOTHING_TO_UNDO && it.stepName == "notify" },
-            "a bug in onSignal" to log.count { "onSignal failed" in it.detail.orEmpty() },
-            "an error with a NUL" to log.count { "request lost, not applied" in it.detail.orEmpty() },
-            "a lock expired" to log.count { it.event == SagaEvents.LOCK_EXPIRED },
-            "a key expired" to log.count { it.event == SagaEvents.KEY_EXPIRED },
-            "a late result ignored" to log.count { it.event == SagaEvents.LATE_RESULT_IGNORED },
-            "a hook failed" to log.count { it.event == SagaEvents.HOOK_FAILED },
-            "a cancellation" to log.count { it.event == SagaEvents.CANCEL_REQUESTED },
-            "a cancellation that waited for a call" to log.count { it.event == SagaEvents.CANCELLED },
-        )
-    }
+    /**
+     * The shapes the runs must reach between them, or the invariants checked prove little. Those in [commonShapes]
+     * come in every run of a few hundred sagas; the others are rarer.
+     */
+    private fun shapes(log: List<SagaLogEntry>): Map<String, Int> = mapOf(
+        "a check that finds a refusal" to log.count { it.event == "CHECK:Rejected" && "found refused" in it.detail.orEmpty() },
+        "a step with nothing to undo" to log.count { it.event == SagaEvents.NOTHING_TO_UNDO && it.stepName == "notify" },
+        "a bug in onSignal" to log.count { "onSignal failed" in it.detail.orEmpty() },
+        "an error with a NUL" to log.count { "request lost, not applied" in it.detail.orEmpty() },
+        "a lock expired" to log.count { it.event == SagaEvents.LOCK_EXPIRED },
+        "a key expired" to log.count { it.event == SagaEvents.KEY_EXPIRED },
+        "a late result ignored" to log.count { it.event == SagaEvents.LATE_RESULT_IGNORED },
+        "a hook failed" to log.count { it.event == SagaEvents.HOOK_FAILED },
+        "a cancellation" to log.count { it.event == SagaEvents.CANCEL_REQUESTED },
+        "a cancellation that waited for a call" to log.count { it.event == SagaEvents.CANCELLED },
+    )
 
     /** Everything that happened, in order, with each saga id replaced by its key: ids are the only random part. */
-    private fun trace(): String {
-        val keys = created.associate { it.first.toString() to it.third }
+    private fun trace(sagas: List<SagaRecord>, log: List<SagaLogEntry>, items: Map<String, Item>): String {
+        val keys = created.associate { it.id.toString() to it.key }
         fun String.keyed() = keys.entries.fold(this) { text, (id, key) -> text.replace(id, key) }
         return buildString {
-            repository.log.forEach { appendLine("${keyOf(it.sagaId)} ${it.at} ${it.stepIndex} ${it.event} ${it.actor} ${it.detail?.keyed()}") }
-            sagas().forEach { appendLine("${it.key} ${it.state} ${it.stepStatus} ${it.lastError?.keyed()}") }
+            log.forEach { appendLine("${keyOf(it.sagaId)} ${it.at} ${it.stepIndex} ${it.event} ${it.actor} ${it.detail?.keyed()}") }
+            sagas.forEach { appendLine("${it.key} ${it.state} ${it.stepStatus} ${it.lastError?.keyed()}") }
             appendLine(items.toSortedMap())
         }
     }
 
-    private fun stateHistogram() = sagas().groupBy { it.state to it.stepStatus }
+    private fun stateHistogram(sagas: List<SagaRecord>) = sagas.groupBy { it.state to it.stepStatus }
         .entries.joinToString("\n") { (k, v) -> "  ${k.first} / ${k.second}: ${v.size} (e.g. ${v.first().lastError?.take(100)})" }
 
-    private fun summary() = buildString {
-        appendLine("Sagas:\n${stateHistogram()}")
-        counters.forEach { (what, n) -> appendLine("  %-40s %6d".format(what, n)) }
+    private fun summary(sagas: List<SagaRecord>, log: List<SagaLogEntry>) = buildString {
+        appendLine("Sagas:\n${stateHistogram(sagas)}")
+        counters.toSortedMap().forEach { (what, n) -> appendLine("  %-40s %6d".format(what, n.get())) }
+        val checksFailing = log.filter { it.detail.orEmpty().startsWith("Check keeps failing") }.distinctBy { it.sagaId }.size
+        appendLine("  %-40s %6d".format("sagas stuck by a check that kept failing", checksFailing))
         appendLine("Events:")
-        repository.log.groupingBy { it.event }.eachCount().entries.sortedByDescending { it.value }
+        log.groupingBy { it.event }.eachCount().entries.sortedByDescending { it.value }
             .forEach { (event, n) -> appendLine("  %-40s %6d".format(event, n)) }
     }
 }
