@@ -727,7 +727,8 @@ class SagaWorld(
     // ---- Invariants ---------------------------------------------------------------------------------
 
     private fun checkInvariants(rows: List<SagaRecord>, log: List<SagaLogEntry>, items: Map<String, Item>): List<String> {
-        val problems = violations.toMutableList()
+        // A violation raised in a polling loop is raised at every tick: once is enough.
+        val problems = violations.distinct().toMutableList()
         if (rows.size != sagaCount) problems += "expected $sagaCount sagas, found ${rows.size}"
         for (r in rows) {
             val item = items.getValue(r.key)
@@ -796,7 +797,9 @@ class SagaWorld(
         // It must repeat an entry that was written: the same saga, step and detail, no later than it.
         // Matched on the detail too: virtual time stands still between two delays, so two events of a saga often
         // share an instant (an ignored repeat and the signal consumed, say).
-        fun SagaLogEntry.id() = "$sagaId|$at|$stepIndex|$event|${detail?.take(SagaRepository.MAX_TEXT)}"
+        // The cut at MAX_TEXT can split a surrogate pair, whose lone half PostgreSQL's driver stores as '?': see
+        // withoutCutEnd.
+        fun SagaLogEntry.id() = "$sagaId|$at|$stepIndex|$event|${detail?.take(SagaRepository.MAX_TEXT)?.let(::withoutCutEnd)}"
         val written = log.groupingBy { it.id() }.eachCount()
         val signalsWritten = log.filter { it.event == SagaEvents.SIGNAL_RECEIVED }
             .groupBy({ "${it.sagaId}|${it.stepIndex}|${it.detail}" }, { it.at })
@@ -869,3 +872,6 @@ class SagaWorld(
             .forEach { (event, n) -> appendLine("  %-40s %6d".format(event, n)) }
     }
 }
+
+/** A text cut at [SagaRepository.MAX_TEXT] without its last character, which the cut may have split and a store changed. */
+private fun withoutCutEnd(text: String) = if (text.length == SagaRepository.MAX_TEXT) text.dropLast(1) else text
