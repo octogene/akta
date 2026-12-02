@@ -78,3 +78,10 @@ The stress test simulates the external systems and records what they really appl
 - customers who cancel.
 
 At the end it checks that every saga ended, that nothing was applied twice, and that every completed or failed saga matches the external systems exactly. A run that fails prints its seed and the history of the sagas that broke an invariant.
+
+The same world also runs in memory, on one thread and in virtual time (`SagaSimulation`, in `akta-core`'s tests, part of `./gradlew test`). Without a database or real threads, nothing varies but the random choices, so each run is replayable and takes milliseconds:
+
+- `SagaSimulationTest` runs it from many seeds. A failing seed replays exactly: `./gradlew :akta-core:test --tests '*SagaSimulationTest*' -Dsaga.seed=<seed> -Dsaga.runs=1`. Hunt longer with `-Dsaga.runs=20000`.
+- `SagaPropertyTest` generates the choices with kotest. On a failure, it calms the run choice by choice for as long as it still fails, then reports the few faults left and the history of the saga that broke an invariant.
+
+Transactions never interleave in memory, so the stress test still covers PostgreSQL's locking. A nightly workflow runs both at a larger size.

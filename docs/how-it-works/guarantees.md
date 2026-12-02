@@ -14,7 +14,7 @@
 | No saga data in the history or the errors | The engine logs only what `logAs` returns (nothing by default), and of data it cannot read, at most the value that failed. Exception messages are logged as they are: keep personal data out of them ([Saga data](saga-data.md#personal-data)) |
 | Nothing is lost when the database or a pod fails | Every decision is in the saga's row; the recovery job finishes what was left |
 
-The stress test checks these under random failures, against simulated external systems that record what was really applied.
+The stress test checks these under random failures, against simulated external systems that record what was really applied. A replayable, in-memory copy of it runs thousands of seeds ([testing](../getting-started/testing.md#the-librarys-own-tests)).
 
 ## Duplicates are rarer, not impossible
 
