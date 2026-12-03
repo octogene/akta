@@ -67,7 +67,7 @@ val engine = SagaEngine(
 
 | Parameter | Meaning |
 |---|---|
-| `transactions` | How the engine opens its own short transactions. `ExposedSagaTransactions` always uses READ COMMITTED, which the row locking relies on. It refuses to run inside one of your Exposed transactions: call the engine after your commit. Implement `SagaTransactions` to use your own helper. |
+| `transactions` | How the engine opens its own short transactions. `ExposedSagaTransactions` always uses READ COMMITTED, which the row locking relies on. It refuses to run inside one of your Exposed transactions: call the engine after your commit. Its transactions run on `Dispatchers.IO` by default; pass another `dispatcher`, such as one on virtual threads, to change it. Implement `SagaTransactions` to use your own helper. |
 | `repository` | Where sagas are stored. `ExposedSagaRepository` works on the current Exposed transaction, so `create` can join yours. |
 | `definitions` | Every saga type this engine runs. A pod only resumes the types it knows, which keeps rolling deployments safe. |
 | `serializer` | The format of inputs and outputs. The engine checks at startup that it can serialize every declared type. |

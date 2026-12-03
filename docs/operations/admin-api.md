@@ -36,7 +36,7 @@ routing {
 | Request | Answers |
 |---|---|
 | `GET /stats?type=` | Counts and ages of the unfinished sagas: by state and step status, stuck ones by reason, the oldest unfinished, the oldest due. `type` may repeat; none means every type. |
-| `GET /stuck?type=&limit=&after=` | Stuck sagas, stuck longest first: `{"sagas": […], "next": "…"}`. Pass `next` as `after` for the following page; it is `null` on the last one. `limit` is 50 by default, at most 500. |
+| `GET /stuck?type=&limit=&after=` | Stuck sagas, stuck longest first: `{"sagas": […], "next": "…"}`. Pass `next` as `after` for the following page. It is `null` when the page is not full; when the last page is exactly full, `next` is set and the page after it is empty. `limit` is 50 by default, at most 500. |
 | `GET /by-key?key=&limit=` | The sagas of a business key, newest first: the unfinished one if any, then the finished ones still kept. Where an operator starts from "why is this item stuck?". `limit` is 20 by default, at most 500. The key goes in the query, so a key holding a `/` needs no care: encode it as any query value. |
 | `GET /{id}` | One saga, with its `steps` (`null` for a type this engine does not know, or a step its definition no longer has): its state and step, `lastError`, `failureReason`, `stuckReason`, the cancellation, and its dates. While a call is in flight, `callAction` says which (`EXECUTE`, `REPLAY`, `CHECK`, `COMPENSATE`); after `RESUME_FAILING`, `stuckFrom` is the status a retry resumes. |
 | `GET /{id}/history?limit=` | What happened to it, oldest first, with who did each manual action: its latest `limit` entries, 200 by default, at most 500. A saga retried for long can have thousands; fewer than `limit` entries is the whole history. |

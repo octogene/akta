@@ -23,7 +23,7 @@ sequenceDiagram
 - A signal is rejected by `onSignal`, or a timeout check finds nothing.
 - A customer cancels (`cancel`), or an operator gives up (`abort`).
 
-A refusal at the first step has nothing to undo: the saga ends `FAILED` at once.
+A refusal at the first step has nothing to undo: the saga ends `FAILED` at once, or goes to `FINISHING` first when it declares `onFailed`.
 
 The cause is kept in `failure_reason` (`SagaRecord.failureReason`), written when the compensation starts and never changed:
 

@@ -106,7 +106,7 @@ class PaymentListener(
 | `Ignored` | Already received (a redelivery), too late (the saga moved on or finished), or the saga is being cancelled |
 | `NoSaga` | No saga with that id |
 
-A wrong signal name or value type throws, and so does a saga type this pod does not know: that is a bug or a deployment to finish, not an event to skip. `NoSaga` is an event for a saga that was never created here, or was purged: log it.
+A wrong signal name or value type throws, as does a value over `maxDataBytes`, and so does a saga type this pod does not know: that is a bug or a deployment to finish, not an event to skip. `NoSaga` is an event for a saga that was never created here, or was purged: log it.
 
 ## What happens in each case
 

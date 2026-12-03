@@ -36,7 +36,7 @@ The item's own status (`SETTING_UP`, then `AVAILABLE` or `SETUP_FAILED`) hides t
 
 === "Both calls work"
 
-    The request runs the saga inline: two calls, about 4 short transactions in all. The employee gets a **201** within a second or two, and the item becomes available.
+    The request runs the saga inline: two calls, 5 short transactions in all (the creation, a claim, a record that claims the next step, a record, and `onCompleted` in its own). The employee gets a **201** within a second or two, and the item becomes available.
 
 === "The booking service refuses"
 

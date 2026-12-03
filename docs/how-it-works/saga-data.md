@@ -33,7 +33,7 @@ Every step sees the request as it was made, not business data as it is when the 
 - An input over the limit is refused by `create`, with nothing written.
 - An output over the limit makes the step stuck (`OUTPUT_UNSTORABLE`): the call has happened, so it must not run again.
 
-The input lives on the `saga` row, which is updated about 4 times per saga. PostgreSQL writes a new version of the row at each update, so an input under about 2 KB (stored inside the row) takes several times its size until vacuum reclaims the old versions. Larger values are stored out of line and not copied. Moving the input to a table written once is proposed.
+The input lives on the `saga` row, which is updated about 4 times per saga. PostgreSQL writes a new version of the row at each update, so an input under about 2 KB (stored inside the row) takes several times its size until vacuum reclaims the old versions. Larger values are stored out of line and not copied.
 
 ## Personal data
 

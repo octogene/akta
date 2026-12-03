@@ -44,7 +44,7 @@ The engine derives it from what never changes during a saga, so every pod comput
 | What happens to the same key with a different request? | Build the request only from the input and earlier outputs, which never change |
 | A replay while the first request still runs? | Map the "in progress" answer (often `409`) to `StepNotSent` |
 | Is a failure remembered for the key? | A remembered refusal is a `StepRejected`; for a temporary one, an operator uses `retry(newKey = true)` |
-| Format and length? | `idempotencyKey` is about 70 characters (step names are limited to 100); `idempotencyUuid` is 36 |
+| Format and length? | `idempotencyKey` is the saga id (36 characters), the step name (at most 100) and `/execute` or `/compensate`, plus `/<generation>` after a `retry(newKey = true)`: about 70 characters for a 20-character name, up to about 150. `idempotencyUuid` is always 36 |
 
 !!! note "If every service had keys"
     The main reason this engine exists, replaying an unknown outcome being unsafe, would disappear. It would still be useful for crash recovery, compensation, signals and the synchronous answer. But an existing workflow engine would then be a fair alternative.

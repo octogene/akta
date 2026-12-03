@@ -196,6 +196,7 @@ The same wiring works with a dependency injection library (Koin, for example): t
 fun Application.sagaJobs(engine: SagaEngine) {
     val jobs = launch {                                        // the Application is a CoroutineScope
         launch {
+            delay(Random.nextLong(30_000))                     // a random start offset per pod, not on the clock
             while (isActive) {
                 try {
                     engine.resumeDue().failures.forEach { (id, e) -> log.error("Saga $id could not be resumed", e) }
@@ -207,13 +208,24 @@ fun Application.sagaJobs(engine: SagaEngine) {
                 delay(30.seconds)
             }
         }
-        launch { while (isActive) { runCatching { engine.purgeFinished() }; delay(24.hours) } }
+        launch {
+            while (isActive) {
+                try {
+                    engine.purgeFinished()
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    log.error("purgeFinished failed", e)       // tried again tomorrow
+                }
+                delay(24.hours)
+            }
+        }
     }
     monitor.subscribe(ApplicationStopping) { jobs.cancel() }
 }
 ```
 
-Every pod can run it: sagas are claimed with `SKIP LOCKED`. If the service already has a job runner, call `resumeDue` and `purgeFinished` from it instead.
+Every pod can run it: sagas are claimed with `SKIP LOCKED`. The random start offset spreads the pods' runs over the period, so that during a backlog they do not all read the same batch (see [Recovery and concurrency](../how-it-works/recovery.md#several-pods-at-once)). If the service already has a job runner, call `resumeDue` and `purgeFinished` from it instead.
 
 ## Other entry points
 
