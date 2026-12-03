@@ -95,8 +95,9 @@ public fun Route.sagaConsole(engine: SagaEngine, actor: ((ApplicationCall) -> St
     get("queue") {
         val base = call.base(depth = 1)
         val after = call.request.queryParameters["after"]?.let { parseCursor(it) ?: return@get call.badRequest(base, "Not a page cursor: $it") }
-        val sagas = engine.findStuck(QUEUE_PAGE, after = after)
-        val next = sagas.takeIf { it.size == QUEUE_PAGE }?.last()?.let { StuckCursor.after(it).toString() }
+        val found = engine.findStuck(QUEUE_PAGE + 1, after = after)     // one more: is there another page?
+        val sagas = found.take(QUEUE_PAGE)
+        val next = sagas.takeIf { found.size > QUEUE_PAGE }?.last()?.let { StuckCursor.after(it).toString() }
         call.html(page(base, "Stuck sagas", Section.STUCK) { queue(base, sagas, next, now()) })
     }
     get("search") {

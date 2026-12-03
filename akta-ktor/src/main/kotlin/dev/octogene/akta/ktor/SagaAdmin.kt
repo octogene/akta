@@ -76,8 +76,10 @@ public fun Route.sagaAdminRead(engine: SagaEngine) {
     get("stuck") {
         call.answer {
             val limit = call.limit(default = 50)
-            val page = engine.findStuck(limit, call.types(), call.request.queryParameters["after"]?.let(::parseCursor))
-            StuckPage(page.map { it.toView(engine) }, next = page.takeIf { it.size == limit }?.last()?.let { StuckCursor.after(it).toString() })
+            // One more than asked, to tell whether another page follows: a full last page then has no next.
+            val found = engine.findStuck(limit + 1, call.types(), call.request.queryParameters["after"]?.let(::parseCursor))
+            val page = found.take(limit)
+            StuckPage(page.map { it.toView(engine) }, next = page.takeIf { found.size > limit }?.last()?.let { StuckCursor.after(it).toString() })
         }
     }
     get("by-key") {
