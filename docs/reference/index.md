@@ -14,7 +14,7 @@
 | Inside a step | `input`, `key`, `sagaId`, `result(ref)`, `requireResult(ref)`, `idempotencyKey`, `idempotencyUuid` |
 | Running | `create`, `run`, `resumeDue`, `signal`, `cancel` |
 | Manual actions | `retry`, `markDone`, `abort`, `markCompensated` |
-| Reading | `find`, `findStuck`, `history`, `historyByTrace`, `stats` |
+| Reading | `find`, `findAll`, `findStuck`, `findByKey`, `detail`, `steps`, `actions`, `history`, `historyByTrace`, `stats` |
 | Retention | `purgeFinished` |
 | Extension points | `SagaStep`, `SignalStep`, `SagaRepository`, `SagaTransactions`, `SagaSerializer`, `SagaListener` |
 

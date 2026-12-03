@@ -18,14 +18,14 @@ val paid = awaitSignal<PaymentResult>("await-payment", signal = "payment", timeo
 
 ### Delivering a signal
 
-`engine.signal(sagaId, name, value)` is one short transaction, which runs no user code. It locks the saga's row, finds the step of its definition that waits for `name`, checks the value's type against the one the step declares, then stores the signal and, if its step waits for it, makes the step due at once:
+`engine.signal(sagaId, name, value)` is one short transaction, which runs no user code. It locks the saga's row, finds the step of its definition that waits for `name`, checks the value's type against the one the step declares and its size against `maxDataBytes`, then stores the signal and, if its step waits for it, makes the step due at once:
 
 ```mermaid
 flowchart TD
     S[signal arrives] --> N{saga exists?}
     N -->|no| NS[NoSaga]
     N -->|yes| T{a step waits for this name, with this type?}
-    T -->|no| X[IllegalArgumentException, nothing stored]
+    T -->|no, or the value is over maxDataBytes| X[IllegalArgumentException, nothing stored]
     T -->|yes| L{saga past that step, finished, or being cancelled?}
     L -->|yes| I1[Ignored, not stored]
     L -->|no| D{a signal of this name already received?}

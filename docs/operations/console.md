@@ -60,7 +60,7 @@ Each read does borrow a database connection, and those connections come from the
 |---|---|
 | `/` | `stats()`, at most once every 15 seconds whoever loads it: it reads every unfinished saga |
 | `/queue` | one page of 50 stuck sagas |
-| `/search` | a key's sagas, and at most 20 sagas from a trace, read in one transaction |
+| `/search` | the saga, if the query is a saga id; otherwise a key's 50 newest sagas, then at most 20 more sagas from a trace: a few short reads, one transaction each |
 | `/saga/{id}` | the saga, its steps and its latest 200 history entries, in one transaction (`engine.detail`) |
 
 To rule out any effect on the engine, give the console **its own small pool**: a `SagaEngine` built on a second `Database` (and its `ExposedSagaTransactions`), used only by the console. Two or three connections are plenty.

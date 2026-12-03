@@ -12,6 +12,8 @@ Logged as `<action>:<outcome>`, on the step that ran.
 | `EXECUTE:Rejected` | Refused, nothing applied: the saga compensates |
 | `EXECUTE:NotSent` | The request never left: retried later |
 | `EXECUTE:Unknown` | It may have been applied: checked later, or replayed with the key |
+
+A replay of an idempotent step is logged as an execution (`EXECUTE:Done`, `EXECUTE:Unknown`…): there is no `REPLAY:` event, even though a saga's `callAction` shows `REPLAY` while the replay is in flight.
 | `EXECUTE:OutputUnstorable`, `CHECK:OutputUnstorable` | The call was made, but its output cannot be stored: stuck |
 | `CHECK:Done` | The check found the effect: it becomes the output |
 | `CHECK:NotDone` | Not applied: executed again |

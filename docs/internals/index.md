@@ -41,7 +41,7 @@ flowchart LR
 val reserve = saga<Order>("reserve") {
     val hold = step<HoldId>("hold-stock") {
         execute { stock.hold(input.items) }
-        compensate { stock.release(it) }
+        compensate { own -> own?.let { stock.release(it) } }
     }
     awaitSignal<Payment>("payment", signal = "paid", timeout = 15.minutes) {
         onSignal { if (it.amount != input.total) throw StepRejected("wrong amount") }
