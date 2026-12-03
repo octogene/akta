@@ -19,6 +19,7 @@ import kotlinx.coroutines.withContext
 import kotlinx.serialization.Serializable
 import java.io.IOException
 import java.sql.SQLException
+import java.sql.SQLTransientConnectionException
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.ConcurrentLinkedQueue
 import java.util.concurrent.atomic.AtomicInteger
@@ -145,7 +146,14 @@ private class InjectedDatabaseFailure(message: String) : SQLException(message)
 /** A hook's failure, in a transaction it rolled back. */
 internal class HookFailure(key: String) : IllegalStateException("hook failed for $key")
 
-internal fun Throwable.isInjected() = generateSequence(this) { it.cause }.any { it is InjectedDatabaseFailure }
+/**
+ * A failure of the database, which the engine must survive: one injected by [FlakyTransactions], or a connection the
+ * pool could not give in time (SagaStressIT's pool can be far smaller than its pods need).
+ */
+internal fun Throwable.isDatabaseFailure() = generateSequence(this) { it.cause }.any { it is InjectedDatabaseFailure || it is SQLTransientConnectionException }
+
+/** No connection to be had in time: the pool is exhausted. */
+internal fun Throwable.isPoolExhausted() = generateSequence(this) { it.cause }.any { it is SQLTransientConnectionException }
 
 /**
  * The database failing under the engine: a transaction is rolled back after doing its work, or

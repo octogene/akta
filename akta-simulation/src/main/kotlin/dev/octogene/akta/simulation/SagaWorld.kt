@@ -167,7 +167,7 @@ class SagaWorld(
         }
         val done = withTimeoutOrNull(timeLimit) {
             requests.join()
-            while (db.unfinished(ids) + (sagaCount - created.size) > 0) delay(200)
+            while (whilePoolExhausted { db.unfinished(ids) } + (sagaCount - created.size) > 0) delay(200)
         }
         workers.forEach { it.cancelAndJoin() }
         done != null
@@ -216,11 +216,11 @@ class SagaWorld(
     }
 
     /**
-     * Runs [block], which calls the engine. An injected database failure is expected, and a hook's when
-     * [hooksMayFail]: it goes to [onExpected]. Any other exception is the engine's: a violation, "[what]: the
+     * Runs [block], which calls the engine. A database failure is expected (see [isDatabaseFailure]), and a hook's
+     * when [hooksMayFail]: it goes to [onExpected]. Any other exception is the engine's: a violation, "[what]: the
      * exception", of the saga [key]. Returns null on an exception.
      */
-    private suspend fun <T : Any> expectingOnlyInjected(
+    private suspend fun <T : Any> expectingOnlyDatabaseFailures(
         key: String?,
         what: String,
         hooksMayFail: Boolean = false,
@@ -231,13 +231,30 @@ class SagaWorld(
     } catch (e: CancellationException) {
         throw e
     } catch (e: Exception) {
-        if (e.isInjected() || (hooksMayFail && e is HookFailure)) onExpected(e) else world.violation(key, "$what: $e")
+        if (e.isPoolExhausted()) world.count("database: no connection in time")
+        if (e.isDatabaseFailure() || (hooksMayFail && e is HookFailure)) onExpected(e) else world.violation(key, "$what: $e")
         null
+    }
+
+    /**
+     * The world's own use of the database (a request, the listener's query, the wait for the end), retried while the
+     * pool has no connection to give, as an HTTP client or a Kafka consumer would.
+     */
+    private suspend fun <T> whilePoolExhausted(block: suspend () -> T): T {
+        while (true) {
+            try {
+                return block()
+            } catch (e: Exception) {
+                if (!e.isPoolExhausted()) throw e
+                world.count("database: no connection in time (the world's)")
+                delay(50)
+            }
+        }
     }
 
     /** Runs [block] as a pod of its own: a crash ends [block] only. */
     private suspend fun inOwnPod(key: String, what: String, block: suspend () -> Unit) = coroutineScope {
-        launchPod { expectingOnlyInjected(key, "$what failed", hooksMayFail = true) { block() } }.join()
+        launchPod { expectingOnlyDatabaseFailures(key, "$what failed", hooksMayFail = true) { block() } }.join()
     }
 
     // ---- The actors ---------------------------------------------------------------------------------
@@ -253,13 +270,15 @@ class SagaWorld(
                     val type = dice.pick(types.mapValues { it.value.weight }, "saga $i")
                     val key = "$type-$i"
                     val request = ItemRequest("PII-customer-$i", dice.millis(1_000_000))
-                    val id = db.transactions.inTransaction {
-                        db.insertItem(key)
-                        engine.create(definitions.getValue(type), key, request)
+                    val id = whilePoolExhausted {
+                        db.transactions.inTransaction {
+                            db.insertItem(key)
+                            engine.create(definitions.getValue(type), key, request)
+                        }
                     }
                     created += Created(id, type, key, request)
                     launchPod {
-                        expectingOnlyInjected(key, "the request failed", hooksMayFail = true) {
+                        expectingOnlyDatabaseFailures(key, "the request failed", hooksMayFail = true) {
                             engine.run(id, clock.now() + dice.millis(100).milliseconds)
                         }
                     }.join()
@@ -280,7 +299,7 @@ class SagaWorld(
     private suspend fun listener(engine: SagaEngine, clock: Clock): Unit = coroutineScope {
         while (true) {
             val sagas = created.filter { types.getValue(it.type).waits.isNotEmpty() }
-            val running = db.running(sagas.map { it.id })
+            val running = whilePoolExhausted { db.running(sagas.map { it.id }) }
             for (saga in sagas.filter { it.id in running }) {
                 val (id, key) = saga.id to saga.key
                 for (wait in types.getValue(saga.type).waits) {
@@ -311,7 +330,7 @@ class SagaWorld(
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
-                if (!e.isInjected()) {
+                if (!e.isDatabaseFailure()) {
                     world.violation(key, "the signal failed: $e")
                     return
                 }
@@ -342,7 +361,7 @@ class SagaWorld(
                 } catch (_: HookFailure) {
                     "failed (hook)" // rolled back: try again
                 } catch (e: Exception) {
-                    if (!e.isInjected()) throw e
+                    if (!e.isDatabaseFailure()) throw e
                     "failed (database)"
                 }
             }
@@ -356,10 +375,10 @@ class SagaWorld(
     private suspend fun pod(engine: SagaEngine) {
         while (true) {
             // When the batch query itself fails, a job runner logs it and tries again on its next tick.
-            expectingOnlyInjected(null, "resumeDue failed") {
+            expectingOnlyDatabaseFailures(null, "resumeDue failed") {
                 val result = engine.resumeDue(limit = 20, budgetPerSaga = 5.seconds, concurrency = 8)
                 // A hook may throw as a claim ends the saga (nothing left to undo): postponed, then RESUME_FAILING.
-                result.failures.filterValues { !it.isInjected() && it !is HookFailure }
+                result.failures.filterValues { !it.isDatabaseFailure() && it !is HookFailure }
                     .forEach { (id, e) -> world.violation(keyOf(id), "resumeDue failed: $e") }
             }
             delay(20)
@@ -394,7 +413,7 @@ class SagaWorld(
     /** A human: looks at stuck sagas and resolves them from what the external systems really hold. */
     private suspend fun operator(engine: SagaEngine) {
         while (true) {
-            for (saga in expectingOnlyInjected(null, "findStuck failed") { allStuck(engine) }.orEmpty()) {
+            for (saga in expectingOnlyDatabaseFailures(null, "findStuck failed") { allStuck(engine) }.orEmpty()) {
                 val key = saga.key
                 if (saga.stuckReason == null || saga.stuckAt == null) world.violation(key, "stuck without a reason")
                 world.count("stuck: ${saga.stuckReason}")
@@ -408,7 +427,7 @@ class SagaWorld(
                 world.count("operator: $action")
                 // A hook that throws inside the manual action rolls it back: still stuck, tried again later.
                 val failed = { e: Exception -> world.count(if (e is HookFailure) "operator: failed (hook)" else "operator: failed (database)") }
-                expectingOnlyInjected(key, "$action failed", hooksMayFail = true, onExpected = failed) {
+                expectingOnlyDatabaseFailures(key, "$action failed", hooksMayFail = true, onExpected = failed) {
                     perform(engine, saga.id, action, truth)
                 }
             }
