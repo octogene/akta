@@ -37,7 +37,6 @@ import org.jetbrains.exposed.v1.jdbc.insert
 import org.jetbrains.exposed.v1.jdbc.insertIgnore
 import org.jetbrains.exposed.v1.jdbc.select
 import org.jetbrains.exposed.v1.jdbc.selectAll
-import org.jetbrains.exposed.v1.jdbc.transactions.TransactionManager
 import org.jetbrains.exposed.v1.jdbc.update
 import org.jetbrains.exposed.v1.jdbc.upsert
 import java.time.OffsetDateTime
@@ -121,22 +120,6 @@ internal object SagaLogTable : Table("saga_log") {
 public class ExposedSagaRepository : SagaRepository {
 
     /**
-     * Takes the current transaction's connection, before any query is built. Exposed connects a transaction lazily, at
-     * its first statement; and building a query may first initialize the Database's metadata (identifierManager,
-     * ...), lazily too, under a lock, over that connection. A transaction that took the lock without a connection
-     * would hold it while waiting for the pool, and every transaction holding a connection would wait for the lock:
-     * nothing would move until the pool's connection timeout. See docs/internals/exposed-lazy-metadata.md.
-     */
-    private fun connected() {
-        TransactionManager.current().connection
-    }
-
-    private inline fun <T> connected(block: () -> T): T {
-        connected()
-        return block()
-    }
-
-    /**
      * ON CONFLICT DO NOTHING instead of catching the unique violation: in PostgreSQL an error aborts the
      * whole transaction, and this runs inside the caller's business transaction, which must stay usable
      * after a [DuplicateSagaException] (e.g. to answer 409 and go on). Under REPEATABLE READ or SERIALIZABLE,
@@ -144,7 +127,6 @@ public class ExposedSagaRepository : SagaRepository {
      * snapshot: the caller retries its transaction.
      */
     override fun insert(record: SagaRecord, now: Instant) {
-        connected()
         val inserted = SagaTable.insertIgnore {
             it[id] = record.id
             it[type] = record.type
@@ -164,7 +146,6 @@ public class ExposedSagaRepository : SagaRepository {
     }
 
     override fun lock(id: Uuid, skipLocked: Boolean): SagaRecord? {
-        connected()
         val query = SagaTable.selectAll().where { SagaTable.id eq id }
         val locked = if (skipLocked) {
             query.forUpdate(ForUpdateOption.PostgreSQL.ForUpdate(ForUpdateOption.PostgreSQL.MODE.SKIP_LOCKED))
@@ -174,16 +155,14 @@ public class ExposedSagaRepository : SagaRepository {
         return locked.singleOrNull()?.toRecord()
     }
 
-    override fun find(id: Uuid): SagaRecord? = connected {
+    override fun find(id: Uuid): SagaRecord? =
         SagaTable.selectAll().where { SagaTable.id eq id }.singleOrNull()?.toRecord()
-    }
 
     override fun save(record: SagaRecord, now: Instant) {
-        connected()
         SagaTable.update({ SagaTable.id eq record.id }) { write(it, record, now) }
     }
 
-    override fun findDue(now: Instant, limit: Int, types: Collection<String>): List<Uuid> = connected {
+    override fun findDue(now: Instant, limit: Int, types: Collection<String>): List<Uuid> =
         SagaTable.select(SagaTable.id)
             .where {
                 (SagaTable.state inList UNFINISHED) and
@@ -194,10 +173,9 @@ public class ExposedSagaRepository : SagaRepository {
             .orderBy(SagaTable.nextAttemptAt)
             .limit(limit)
             .map { it[SagaTable.id] }
-    }
 
     // Read on every claim: sorted here, a few rows, rather than by PostgreSQL, which sorts them.
-    override fun stepResults(sagaId: Uuid): List<StepResultRecord> = connected {
+    override fun stepResults(sagaId: Uuid): List<StepResultRecord> =
         SagaStepResultTable.selectAll()
             .where { SagaStepResultTable.sagaId eq sagaId }
             .map {
@@ -210,16 +188,13 @@ public class ExposedSagaRepository : SagaRepository {
                 )
             }
             .sortedBy { it.stepIndex }
-    }
 
-    override fun results(sagaId: Uuid): Map<String, String?> = connected {
+    override fun results(sagaId: Uuid): Map<String, String?> =
         SagaStepResultTable.selectAll()
             .where { (SagaStepResultTable.sagaId eq sagaId) and SagaStepResultTable.compensatedAt.isNull() }
             .associate { it[SagaStepResultTable.stepName] to it[SagaStepResultTable.output] }
-    }
 
     override fun saveResult(sagaId: Uuid, stepIndex: Int, stepName: String, output: String?, now: Instant) {
-        connected()
         SagaStepResultTable.upsert {
             it[this.sagaId] = sagaId
             it[this.stepIndex] = stepIndex
@@ -231,7 +206,6 @@ public class ExposedSagaRepository : SagaRepository {
     }
 
     override fun markCompensated(sagaId: Uuid, stepIndex: Int, now: Instant) {
-        connected()
         SagaStepResultTable.update({
             (SagaStepResultTable.sagaId eq sagaId) and (SagaStepResultTable.stepIndex eq stepIndex)
         }) {
@@ -240,7 +214,6 @@ public class ExposedSagaRepository : SagaRepository {
     }
 
     override fun log(entry: SagaLogEntry) {
-        connected()
         SagaLogTable.insert {
             it[sagaId] = entry.sagaId
             it[at] = entry.at.utc()
@@ -317,7 +290,6 @@ public class ExposedSagaRepository : SagaRepository {
     )
 
     override fun purgeFinished(before: Instant, limit: Int): Int {
-        connected()
         // SKIP LOCKED: a row locked by anyone else is simply left for the next run.
         val ids = SagaTable.select(SagaTable.id)
             .where { (SagaTable.state inList FINISHED) and (SagaTable.updatedAt less before.utc()) }
@@ -333,7 +305,7 @@ public class ExposedSagaRepository : SagaRepository {
         return SagaTable.deleteWhere { SagaTable.id inList ids }
     }
 
-    override fun saveSignal(sagaId: Uuid, name: String, value: String, now: Instant): Boolean = connected {
+    override fun saveSignal(sagaId: Uuid, name: String, value: String, now: Instant): Boolean =
         SagaSignalTable.insertIgnore {
             // ON CONFLICT DO NOTHING: the first signal of a name wins
             it[this.sagaId] = sagaId
@@ -341,18 +313,16 @@ public class ExposedSagaRepository : SagaRepository {
             it[this.value] = value
             it[receivedAt] = now.utc()
         }.insertedCount > 0
-    }
 
-    override fun signal(sagaId: Uuid, name: String): String? = connected {
+    override fun signal(sagaId: Uuid, name: String): String? =
         SagaSignalTable.select(SagaSignalTable.value)
             .where { (SagaSignalTable.sagaId eq sagaId) and (SagaSignalTable.signalName eq name) }
             .singleOrNull()
             ?.get(SagaSignalTable.value)
-    }
 
     // ---- Reads for operators: each one on a partial index (saga_stuck, saga_due) or a log index ----------
 
-    override fun findStuck(limit: Int, types: Collection<String>?, after: StuckCursor?): List<SagaRecord> = connected {
+    override fun findStuck(limit: Int, types: Collection<String>?, after: StuckCursor?): List<SagaRecord> =
         SagaTable.selectAll()
             .where {
                 var op: Op<Boolean> = (SagaTable.stepStatus eq StepStatus.STUCK.name) and ofTypes(types)
@@ -370,10 +340,8 @@ public class ExposedSagaRepository : SagaRepository {
             .orderBy(SagaTable.stuckAt to SortOrder.ASC, SagaTable.id to SortOrder.ASC)
             .limit(limit)
             .map { it.toRecord() }
-    }
 
     override fun findByKey(key: String, limit: Int): List<SagaRecord> {
-        connected()
         // The unfinished one first (at most one, by saga_one_running_per_key), then the finished ones newest first: two
         // queries, each on its partial index. One ordered by created_at alone could put a finished saga first, when
         // the pod that created the next one has a clock behind the one that finished it.
@@ -388,37 +356,33 @@ public class ExposedSagaRepository : SagaRepository {
             .map { it.toRecord() }
     }
 
-    override fun history(sagaId: Uuid): List<SagaLogEntry> = connected {
+    override fun history(sagaId: Uuid): List<SagaLogEntry> =
         SagaLogTable.selectAll()
             .where { SagaLogTable.sagaId eq sagaId }
             .orderBy(SagaLogTable.at to SortOrder.ASC, SagaLogTable.id to SortOrder.ASC)
             .map { it.toEntry() }
-    }
 
     // The index saga_log_saga, read backwards: only the entries returned.
-    override fun recentHistory(sagaId: Uuid, limit: Int): List<SagaLogEntry> = connected {
+    override fun recentHistory(sagaId: Uuid, limit: Int): List<SagaLogEntry> =
         SagaLogTable.selectAll()
             .where { SagaLogTable.sagaId eq sagaId }
             .orderBy(SagaLogTable.at to SortOrder.DESC, SagaLogTable.id to SortOrder.DESC)
             .limit(limit)
             .map { it.toEntry() }
             .reversed()
-    }
 
-    override fun historyByTrace(traceId: String, limit: Int): List<SagaLogEntry> = connected {
+    override fun historyByTrace(traceId: String, limit: Int): List<SagaLogEntry> =
         SagaLogTable.selectAll()
             .where { SagaLogTable.traceId eq traceId }
             .orderBy(SagaLogTable.at to SortOrder.ASC, SagaLogTable.id to SortOrder.ASC)
             .limit(limit)
             .map { it.toEntry() }
-    }
 
     /**
      * One query: the counts read every unfinished saga anyway, so the oldest dates come from the same
      * scan, as a minimum per group (a few dozen groups at most), combined here.
      */
     override fun stats(now: Instant, types: Collection<String>?): SagaStats {
-        connected()
         val count = SagaTable.id.count()
         val oldestCreated = SagaTable.createdAt.min()
         val oldestNext = SagaTable.nextAttemptAt.min()

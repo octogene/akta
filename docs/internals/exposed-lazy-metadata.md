@@ -1,8 +1,8 @@
 # A deadlock in Exposed's lazy metadata
 
-Exposed can deadlock the first time a `Database` builds a query, when the connection pool is fully used. Nothing moves until the pool's connection timeout (HikariCP: 30 seconds by default). Then one transaction fails and the others go on. It happens at most once per `Database`, usually just after a pod starts under load.
+Exposed can deadlock the first time a `Database` builds a query, when the connection pool is fully used. Nothing moves until the pool's connection timeout (HikariCP: 30 seconds by default). Then one transaction fails and the others go on. It happens at most once per `Database`, typically when a pod starts under load.
 
-akta avoids it in its own queries: its repository takes a transaction's connection before it builds any query (see [What akta does](#what-akta-does)). Your application's own Exposed queries can still hit it: see [In your application](#in-your-application).
+**To avoid it,** call `ExposedSagaTransactions.warmUp()` once at startup: after the migrations, before the application takes traffic or runs `resumeDue`. See [What to do](#what-to-do).
 
 Found with Exposed 1.6.0, PostgreSQL 16 and HikariCP.
 
@@ -50,24 +50,68 @@ internal fun <T> metadata(body: JdbcExposedDatabaseMetadata.() -> T): T {
 
 `identifierManager` is read while a query is being *built*, before it runs. `Column.toQueryBuilder` calls `Transaction.fullIdentity`, which needs it to quote identifiers. So does `FunctionProvider.insert`. `dialect`, `version`, `supportsSelectForUpdate` and the other metadata are `lazy` the same way.
 
-**The inversion.** Take a pool of N connections, used to the full:
+### Two kinds of transaction
+
+Until the metadata is initialized, a transaction meets the lock and the pool in one of two orders:
+
+- **Lock first:** its first statement is a query built with the DSL (`select`, `insert`, `update`…). It reaches the metadata lock while building that query, before it has a connection. It takes the lock, then waits for a connection to read the metadata. This is the usual case.
+- **Connection first:** it has a connection before it builds any query, because its first statement was raw SQL (`exec("…")`), or because something used `connection` directly. Its next DSL query then waits for the lock, while it holds a connection.
+
+The deadlock needs **both kinds at once**, with a pool of N connections:
 
 | | Holds | Waits for |
 |---|---|---|
-| Transaction A: its first statement is a DSL query, and it has no connection yet | the `identifierManager` lock (it is building its query) | a connection, to read the metadata |
-| Transactions B₁…B_N: they connected through a statement that needs no metadata, and now build a DSL query | the pool's N connections | the `identifierManager` lock |
+| One "lock first" transaction | the metadata lock | a connection |
+| N "connection first" transactions | the pool's N connections | the metadata lock |
 
-A waits for a connection that B₁…B_N hold. They wait for a lock that A holds. Neither side can move. HikariCP breaks the deadlock when A's wait reaches `connectionTimeout`: A fails and releases the lock, and B₁…B_N go on.
+Neither side can move. HikariCP breaks the deadlock when the "lock first" transaction's wait reaches `connectionTimeout`: it fails and releases the lock, and the others go on.
+
+If every transaction is "lock first", there is no deadlock. They queue on the lock without holding connections, so the transaction holding the lock always finds one. If every transaction is "connection first", there is none either. They hold connections, but the lock is only ever taken by a transaction that already has one, so it finishes. Only the mix deadlocks.
 
 **When it can happen:**
-- `identifierManager` (or another lazy metadata value) has not been initialized yet for this `Database`. That only happens once per `Database`, usually in a pod that has just started.
-- Every connection of the pool is held by a transaction that connected without needing the metadata: raw SQL through `exec("…")`, or code that used `connection` directly. That transaction must then build a DSL query.
-- At that moment, another transaction builds a DSL query before it has a connection.
+- The metadata has not been initialized yet for this `Database`. That only happens once per `Database`, usually in a pod that has just started.
+- Every connection of the pool is held by a "connection first" transaction that is about to build a query.
+- At that moment, a "lock first" transaction starts building its query.
+
+A pool much larger than the transactions running at startup makes the second condition unlikely, but not impossible. A pod restarting during a peak can have far more transactions than connections:
+- webhooks waiting to be delivered;
+- `resumeDue` catching up;
+- request threads (Ktor's are many more than HikariCP's 10 connections by default).
 
 **How Exposed could fix it,** in order of preference:
-- **Connect first.** `metadata { }` could connect the current transaction *before* taking the lazy lock, so the thread that initializes the value never waits for the pool while holding the lock. That's what akta does from outside, below.
+- **Connect first.** `metadata { }` could connect the current transaction *before* taking the lazy lock, so the thread that initializes the value never waits for the pool while holding the lock.
 - **Use `LazyThreadSafetyMode.PUBLICATION`** for the metadata values. The values are idempotent, and computing one twice is harmless. No thread would wait for another's computation, so the cycle can't form.
 - **Initialize the metadata eagerly**, in `Database.connect` or at the first transaction, before any concurrency.
+
+## Why akta doesn't fix it in its own queries
+
+akta's queries are built with the DSL, so its transactions are "lock first", like most applications' queries. That's safe alongside them. They can only deadlock with "connection first" transactions of the application.
+
+Making akta "connection first" was tried: every repository method took its connection before building its query. That removed the deadlock from the stress test, whose simulated requests start with raw SQL. But it would create the mix in a typical application: a burst of engine transactions (signals from webhooks, `resumeDue`, runs after `create`) could fill the pool while one of the application's own DSL queries holds the lock.
+
+No order of akta's own queries is right for every application, because the deadlock depends on the application's transactions too. Initializing the metadata before any concurrency is the one fix that holds whatever the application does.
+
+## What to do
+
+Initialize the metadata once, at startup, with nothing else running:
+
+```kotlin
+val database = Database.connect(dataSource, databaseConfig = DatabaseConfig { defaultMaxAttempts = 1 })
+val transactions = ExposedSagaTransactions(database)
+transactions.warmUp()    // after the migrations; before taking traffic or running resumeDue
+```
+
+`warmUp()` opens one transaction, takes its connection, then reads every lazy metadata value of the `Database` (`identifierManager`, `dialect`, `version`…). Once they are initialized, the lock is never taken again, whatever kind the transactions are. It also protects the application's own Exposed queries on that `Database`. Call it for every `Database` the application connects to.
+
+Without akta, the same lines do it:
+
+```kotlin
+transaction(database) {
+    connection                    // connected first
+    database.identifierManager    // then the metadata, over that connection
+    database.dialect
+}
+```
 
 ## How it was found
 
@@ -76,53 +120,19 @@ The stress test (SagaStressIT) was run with 20 pods sharing a pool of 4 connecti
 Thread dumps taken from outside the JVM every few seconds made the freeze disappear: pausing the JVM changed the timing. So the test took a dump of its own threads at its first connection timeout, while the freeze was still in progress. That dump showed 23 threads `BLOCKED` on `Database.getIdentifierManager`, all of them inside transactions.
 
 In the stress test:
-- the simulated requests insert their business row with raw SQL (`exec`), which connects them without metadata, and then create the saga with a DSL insert;
-- the pods' first query of each transaction (`findDue`, `lock`, `findStuck`) is a DSL query.
+- the simulated requests insert their business row with raw SQL: "connection first";
+- akta's queries are "lock first".
 
-**Confirmation:** reading `identifierManager` once before the load started removed every freeze, 8 runs out of 8, against about 3 runs in 5 before.
+**Confirmation:** reading the metadata once before the load started removed every freeze, 8 runs out of 8, against about 3 runs in 5 before.
 
 ## The reproduction
 
-`ExposedLazyMetadataIT` reproduces it deterministically, with a new `Database` on a pool of 2 connections and a 3-second timeout:
+`ExposedLazyMetadataIT` sets the deadlock up deterministically, with a new `Database` on a pool of 2 connections and a 3-second timeout:
 
-1. Two transactions each run `exec("SELECT 1")`. That connects them and needs no metadata. They take both connections and wait.
-2. A third transaction calls `ExposedSagaRepository().find(…)`. It has no connection yet, so it has to wait for the pool.
+1. Two "connection first" transactions each run `exec("SELECT 1")`. They take both connections and wait.
+2. A "lock first" transaction calls `ExposedSagaRepository().find(…)`, so it has to wait for the pool.
 3. Once it waits, the two holders call `find(…)` as well.
 
-**Without the fix:** the third transaction builds its query first, takes the `identifierManager` lock, and waits for a connection. The holders block on the lock. After 3 seconds the third transaction fails with `SQLTransientConnectionException (total=2, active=2)`.
-
-**With the fix:** the third transaction waits for a connection *before* building anything, so it holds no lock. One holder initializes `identifierManager` over its own connection, and both finish and release their connections. The third transaction then runs.
-
-## What akta does
-
-Every method of `ExposedSagaRepository` first takes the current transaction's connection, then builds its query:
-
-```kotlin
-private fun connected() {
-    TransactionManager.current().connection
-}
-
-override fun find(id: Uuid): SagaRecord? = connected {
-    SagaTable.selectAll().where { SagaTable.id eq id }.singleOrNull()?.toRecord()
-}
-```
-
-A thread running akta's queries therefore never reaches the metadata lock without a connection. It may still wait for the lock, but whoever holds the lock has a connection and finishes.
-
-This is done in the repository, not only in `ExposedSagaTransactions`, so it also covers:
-- `SagaEngine.create` called inside your own transaction, possibly as its first statement;
-- a `SagaTransactions` that you implement yourself.
-
-The cost is none: every repository method runs a statement on that connection anyway.
-
-## In your application
-
-Your own Exposed transactions can hit the same deadlock, between themselves or with akta's. One transaction that reaches the lock without a connection is enough. To rule it out, initialize the metadata once at startup, before the application takes traffic or starts `resumeDue`:
-
-```kotlin
-transaction(database) {
-    connection                    // connected first
-    database.identifierManager    // and the metadata, read once, over that connection
-    database.dialect
-}
-```
+It runs that setup twice:
+- **Without `warmUp()`:** the third transaction holds the metadata lock and waits for a connection, and the holders wait for the lock. After 3 seconds the third transaction fails with `SQLTransientConnectionException (total=2, active=2)`. This test also checks that the bug is still in Exposed: it will fail the day Exposed fixes it, and then the warm-up can go.
+- **With `warmUp()` first:** nobody needs the lock, and everything finishes in about 0.1 seconds.

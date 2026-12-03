@@ -38,6 +38,7 @@ class PostgresFixture(private val durable: Boolean) : AutoCloseable {
         )
         database = Database.connect(dataSource, databaseConfig = DatabaseConfig { defaultMaxAttempts = 1 })
         sql { exec("CREATE EXTENSION IF NOT EXISTS pg_stat_statements") }
+        ExposedSagaTransactions(database).warmUp() // as an application does at startup: see ExposedLazyMetadataIT
         return this
     }
 

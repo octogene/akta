@@ -15,6 +15,7 @@ The engine's delays and limits are in [Configuration](configuration.md).
 
 - [ ] `schema.sql` is in a Flyway migration.
 - [ ] Exposed's automatic retries are off (`defaultMaxAttempts = 1`).
+- [ ] `ExposedSagaTransactions.warmUp()` runs at startup, before the pod takes traffic or runs `resumeDue` (see [A deadlock in Exposed's lazy metadata](../internals/exposed-lazy-metadata.md)).
 - [ ] Every step client suspends (or uses `runInterruptible`), with a timeout below `callLock`.
 - [ ] `settleDelay` is above the longest processing time of every external system without keys.
 - [ ] `keyRetention` is the documented minimum of every idempotent step's service.
