@@ -191,6 +191,18 @@ class SagaAdminTest {
     }
 
     @Test
+    fun `a full last page of stuck sagas has no next`() = api {
+        val ids = (1..4).map { stuckStock("item-$it") }
+
+        val first = client.get("/admin/sagas/stuck?limit=2").read<StuckPage>()
+        val last = client.get("/admin/sagas/stuck?limit=2&after=${first.next}").read<StuckPage>()
+
+        assertEquals(ids.take(2).map { it.toString() }, first.sagas.map { it.id })
+        assertEquals(ids.drop(2).map { it.toString() }, last.sagas.map { it.id })
+        assertEquals(null, last.next)
+    }
+
+    @Test
     fun `a saga whose steps cannot be read is shown without them, instead of failing`() = api {
         val id = stuckStock("item-removed-step")
         // Its step, as a newer version left it, at an index this definition no longer has.
