@@ -62,3 +62,5 @@ Locks are compared with times written by other pods, so the pods' clocks must ag
 ## Connections
 
 A saga holds a connection only during its short transactions. `resumeDue` may hold up to `concurrency` of them at once. Keep it well below the connection pool size, leaving room for the application's own requests.
+
+A pod that starts under load can freeze once, for the pool's connection timeout, because of a deadlock in Exposed's lazy metadata. akta's own queries avoid it, but your application's own queries may not: see [A deadlock in Exposed's lazy metadata](../internals/exposed-lazy-metadata.md).
