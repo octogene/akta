@@ -469,7 +469,17 @@ class SagaWorld(
             Action.RETRY_WITH_NEW_KEY -> engine.retry(id, "operator", newKey = true)
             Action.MARK_COMPENSATED -> engine.markCompensated(id, "operator")
             // As the console does: a value only where the step takes one (none when a signal is kept).
-            Action.MARK_DONE -> engine.markDone(id, json.takeIf { markDoneTakesValue(engine, id) }, "operator")
+            Action.MARK_DONE -> {
+                val value = json.takeIf { markDoneTakesValue(engine, id) }
+                try {
+                    engine.markDone(id, value, "operator")
+                } catch (e: IllegalArgumentException) {
+                    // The page said a value was needed, then the signal arrived: refused, as the console's form would
+                    // be, since the engine never replaces a signal it received. Done without a value next time.
+                    if (value == null || "keeps the signal" !in e.message.orEmpty()) throw e
+                    world.count("operator: refused (the signal arrived meanwhile)")
+                }
+            }
             Action.ABORT_APPLIED -> engine.abort(id, "operator", currentStepApplied = true, output = json)
             Action.ABORT -> engine.abort(id, "operator", currentStepApplied = false)
         }
