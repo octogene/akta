@@ -50,7 +50,16 @@ saga too (a check then finds nothing, and books again; a cancellation finds noth
 
 ## Scenarios
 
-The examples use [`curl`](https://curl.se); `$T` is the trip's id from the answer.
+All of them at once, while the service runs: [`scenarios.sh`](scenarios.sh) books a trip for each scenario below,
+waits for the recovery job (about 4 minutes, for the payment timeouts), and prints where each trip ended. With
+`--resolve`, it then marks the stuck trips paid by hand through the admin API; with `--no-wait`, it leaves them to
+watch in the console.
+
+```sh
+./scenarios.sh
+```
+
+One by one, the examples use [`curl`](https://curl.se); `$T` is the trip's id from the answer.
 
 ```sh
 U=http://localhost:8080
