@@ -4,7 +4,7 @@
 
 ```kotlin
 dependencies {
-    implementation("dev.octogene:akta-ktor:0.1.0")      // brings akta-core and Ktor's server core
+    implementation("dev.octogene.akta:akta-ktor:0.1.0")      // brings akta-core and Ktor's server core
 }
 ```
 

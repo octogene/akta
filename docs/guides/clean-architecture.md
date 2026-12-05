@@ -43,14 +43,14 @@ flowchart TB
 ```kotlin title="application/build.gradle.kts"
 dependencies {
     implementation(project(":domain"))
-    implementation("dev.octogene:akta-core:0.1.0")
+    implementation("dev.octogene.akta:akta-core:0.1.0")
 }
 ```
 
 ```kotlin title="infrastructure/build.gradle.kts"
 dependencies {
     implementation(project(":application"))
-    implementation("dev.octogene:akta-exposed:0.1.0")
+    implementation("dev.octogene.akta:akta-exposed:0.1.0")
 }
 ```
 

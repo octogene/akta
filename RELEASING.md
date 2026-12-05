@@ -1,7 +1,7 @@
 # Releasing
 
 The libraries `akta-core`, `akta-exposed`, `akta-ktor` and `akta-ktor-console` are published to Maven Central
-under `dev.octogene`, with the [vanniktech Maven Publish plugin](https://vanniktech.github.io/gradle-maven-publish-plugin/).
+under the group `dev.octogene.akta` (in the namespace `dev.octogene`), with the [vanniktech Maven Publish plugin](https://vanniktech.github.io/gradle-maven-publish-plugin/).
 Their POM is configured once, in `build.gradle.kts`; each module gives its own `description`. `akta-benchmarks`
 is not published.
 
