@@ -546,6 +546,47 @@ class SagaDslTest {
     }
 
     @Test
+    fun `a compensating saga whose steps changed is stopped, not passed over a step with nothing to undo`() {
+        val refunds = mutableListOf<String>()
+        var refundUp = false
+        /** A payment: charge has an undo (a refund, down at first); reserve and notify none, and notify refuses. */
+        fun payment(vararg steps: String) = saga("PAYMENT") {
+            for (name in steps) {
+                when (name) {
+                    "charge" -> step<String>("charge") {
+                        execute { "PAY-1" }
+                        compensate { if (refundUp) refunds += "PAY-1" else throw RuntimeException("refunds down") }
+                    }
+                    "notify" -> step<String>("notify") { execute { throw StepRejected("no address") } }
+                    else -> step<String>(name) { execute { name } }
+                }
+            }
+        }
+        val before = payment("reserve", "charge", "notify")
+        val config = SagaConfig(maxAttempts = 3)
+        val id = engine(before, config = config).create(before, "order:7")
+        val undoing = runBlocking { engine(before, config = config).run(id, now + 10.seconds) }
+        assertEquals(SagaState.COMPENSATING to 1, undoing.state to undoing.stepIndex)           // charge's refund failed
+
+        // A deploy reorders the steps: at index 1 is now notify, and before it reserve, both with nothing to undo.
+        refundUp = true
+        now += 2.minutes
+        val failures = runBlocking { engine(payment("reserve", "notify", "charge"), config = config).resumeDue() }.failures
+
+        assertTrue(failures.getValue(id) is SagaDataException)
+        val saga = repository.find(id)!!
+        assertEquals(SagaState.COMPENSATING to 1, saga.state to saga.stepIndex)                 // not passed over
+        assertTrue(repository.log.none { it.event == SagaEvents.NOTHING_TO_UNDO })
+        assertEquals(null, repository.storedResults(id).single { it.stepName == "charge" }.compensatedAt)
+
+        // The version it was created with refunds the charge, then goes on.
+        now += 2.minutes
+        runBlocking { engine(before, config = config).resumeDue() }
+        assertEquals(SagaState.FAILED, repository.find(id)!!.state)
+        assertEquals(listOf("PAY-1"), refunds)
+    }
+
+    @Test
     fun `steps appended at the end are run, the one change safe for running sagas`() {
         val saga = retriedAfterDeploy(
             steps = listOf("pack", "print-label", "notify-carrier"),
