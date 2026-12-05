@@ -587,6 +587,30 @@ class SagaDslTest {
     }
 
     @Test
+    fun `a finishing saga runs its hook whatever changed in its steps, since it calls none of them`() {
+        var hookRuns = 0
+        /** A shipment refused at notify, whose onFailed throws the first time. */
+        fun shipment(last: String) = saga("SHIPMENT") {
+            step<String>("pack") { execute { "PACK" }; compensate { } }
+            step<String>("notify") { execute { throw StepRejected("no address") } }
+            step<String>(last) { execute { last } }
+            onFailed { if (++hookRuns == 1) throw IllegalStateException("items table locked") }
+        }
+        val before = shipment("ship")
+        val id = engine(before).create(before, "shipment:8")
+        val finishing = runBlocking { engine(before).run(id, now + 10.seconds) }
+        assertEquals(SagaState.FINISHING, finishing.state)                                        // onFailed threw
+
+        // A deploy renames a step the saga never reached. Its hook reads outputs by name, and calls no step.
+        now += 2.minutes
+        val failures = runBlocking { engine(shipment("deliver")).resumeDue() }.failures
+
+        assertEquals(emptyMap(), failures)
+        assertEquals(SagaState.FAILED, repository.find(id)!!.state)
+        assertEquals(2, hookRuns)
+    }
+
+    @Test
     fun `steps appended at the end are run, the one change safe for running sagas`() {
         val saga = retriedAfterDeploy(
             steps = listOf("pack", "print-label", "notify-carrier"),
