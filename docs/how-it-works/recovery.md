@@ -55,6 +55,11 @@ Rows are locked one at a time, for the length of a short transaction, never duri
 
 The data a saga stores must stay readable by both versions while they run side by side: see [Saga data](saga-data.md). A pod that cannot read a saga's data postpones it, with nothing called, so that a version that can read it picks it up.
 
+**A version that appends a step** behaves the same way. Each saga keeps the step names it was created with ([Changing its steps](saga-data.md#changing-its-steps)), so a saga created by the new version has one step more than the old one knows. A pod still on the old version postpones it, calling nothing, and the new pods run it; the old pods run the sagas created before. A pod that ran such a saga would complete it without its last step.
+
+- **During the rollout**, a saga the old pods keep picking up, `maxAttempts` times in a row before a new pod gets it, stops with `RESUME_FAILING`. With the new pods running `resumeDue` too, that is rare; retry it once the rollout is done.
+- **After a rollback**, every unfinished saga the new version created stops with `RESUME_FAILING`, its error naming the step the old version does not have. Deploy the new version again, then retry them. Or roll back only once they have finished: `stats()` and `findStuck` show what is left.
+
 ## Clocks
 
 Locks are compared with times written by other pods, so the pods' clocks must agree (NTP). A drift of a few seconds is harmless next to a 35-second `callLock`.
