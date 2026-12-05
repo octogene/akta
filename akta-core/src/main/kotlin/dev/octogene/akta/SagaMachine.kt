@@ -428,7 +428,9 @@ internal class SagaMachine(private val config: SagaConfig, private val definitio
         // Every move from here saves the saga: if this transaction commits, the saga could be run, which ends a
         // series of resume failures.
         val acting = if (saga.resumeFailures != 0) saga.with(resumeFailures = 0) else saga
-        definition(acting.type)                                           // an unknown type throws here, once due
+        // An unknown type throws here, once due. So do steps changed under the saga, before anything is done to it
+        // (a step passed over with nothing to undo included), as the claim's data that cannot be read: postponed.
+        definition(acting.type).changedUnder(acting)?.let { throw SagaDataException(it) }
         // A cancellation that waited for a call to end: compensate now that none is in flight. Before the data is
         // decoded: the claim decodes it, in this same transaction.
         val cancelled = cancelIfRequested(acting, now)
