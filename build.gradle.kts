@@ -7,7 +7,7 @@ plugins {
 }
 
 allprojects {
-    group = "dev.octogene"
+    group = "dev.octogene.akta"
     version = "0.1.0"
 }
 

@@ -16,7 +16,7 @@ repositories {
 }
 
 dependencies {
-    implementation("dev.octogene:akta-exposed:0.1.0")      // the PostgreSQL store; brings akta-core
+    implementation("dev.octogene.akta:akta-exposed:0.1.0")      // the PostgreSQL store; brings akta-core
 }
 ```
 
