@@ -4,13 +4,7 @@ Three things to set up: the dependency, the four tables, and the engine itself. 
 
 ## The dependency
 
-The library targets **Kotlin 2.x on JVM 17+**, **Exposed 1.x** and **PostgreSQL 12+**. It has no repository yet: publish it to your local Maven repository first.
-
-```bash
-./gradlew publishToMavenLocal
-```
-
-Then, in the service that uses it:
+The library targets **Kotlin 2.x on JVM 17+**, **Exposed 1.x** and **PostgreSQL 12+**. It is published on Maven Central:
 
 ```kotlin title="build.gradle.kts"
 plugins {
@@ -18,7 +12,6 @@ plugins {
 }
 
 repositories {
-    mavenLocal()
     mavenCentral()
 }
 

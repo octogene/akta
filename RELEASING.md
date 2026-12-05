@@ -55,9 +55,10 @@ is not published.
 
 ## Each release
 
-1. Set `version` in `build.gradle.kts` (`allprojects`) to the release's, on master, through a pull request.
-   The first release: check `gradle/libs.versions.toml` for newer versions, and change "There is no published
-   release yet" in `README.md` and `docs/getting-started/index.md`.
+1. Set `version` in `build.gradle.kts` (`allprojects`) to the release's, on master, through a pull request, with
+   the version in the snippets that show it (`README.md`, `docs/`: `grep -rn 'akta-[a-z-]*:[0-9]' README.md docs`).
+   Check `gradle/libs.versions.toml` for newer versions; keep the Kotlin compiler's unless there is a reason: it
+   decides which Kotlin versions can use the libraries.
 2. Tag the merged commit and push the tag:
 
    ```sh
