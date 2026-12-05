@@ -531,7 +531,13 @@ class SagaWorld(
     // ---- The report ---------------------------------------------------------------------------------
 
     companion object {
-        val commonShapes = setOf("a check that finds a refusal", "a step with nothing to undo", "a bug in onSignal", "an error with a NUL")
+        /**
+         * The shapes every run of 300 sagas reaches, which SagaStressIT requires: per run of 300, about 36 errors with a
+         * NUL, 15 checks that find a refusal and 11 bugs in onSignal, so that a run without one is about 1 in 50,000.
+         * Not "a step with nothing to undo": about 4 per run, missing in 2% of them. The in-memory hunts require it
+         * (see SagaSimulationTest), with every shape.
+         */
+        val commonShapes = setOf("a check that finds a refusal", "a bug in onSignal", "an error with a NUL")
     }
 
     /** To investigate a failed run: the history of the first sagas that broke an invariant. */
