@@ -312,11 +312,19 @@ private fun FlowContent.sagaTable(base: String, sagas: List<SagaRecord>, now: In
     }
 }
 
-/** The saga's state, its step's status, and why it is stuck, as coloured pills. */
+/**
+ * The saga's state, its step's status, and why it is stuck, as coloured pills. A saga cancelled is FAILED as the engine
+ * stores it (its steps undone), but it says "Cancelled", in neutral: nothing went wrong. A finished saga shows no step
+ * status: none is in progress, and its stored READY would read as about to run again.
+ */
 private fun FlowContent.sagaPills(saga: SagaRecord) {
     span(classes = "pills") {
-        pill(saga.state)
-        pill(saga.stepStatus)
+        if (saga.state == SagaState.FAILED && saga.cancelRequestedAt != null) {
+            pill("Cancelled", "neutral", saga.state.name)
+        } else {
+            pill(saga.state)
+        }
+        if (!saga.state.isFinished) pill(saga.stepStatus)
         saga.stuckReason?.let { pill(humane(it.name), "bad", it.name) }
     }
 }
