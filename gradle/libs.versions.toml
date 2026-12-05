@@ -1,10 +1,10 @@
-# Check for newer versions before the first release.
+# Check for newer versions before each release (RELEASING.md).
 [versions]
 kotlin = "2.4.21"
 coroutines = "1.11.0"
 serialization = "1.13.0"
 exposed = "1.6.1"
-postgresql = "42.7.7"
+postgresql = "42.7.15"
 junit = "5.14.4"
 testcontainers = "2.0.5"
 hikaricp = "7.1.0"
