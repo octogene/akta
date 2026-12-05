@@ -383,7 +383,7 @@ private fun DIV.sagaBlock(base: String, panel: SagaPanel, canAct: Boolean, flash
         steps(panel.steps, saga)
         happened(saga, panel.steps, now)
         if (canAct) actions(base, panel, now)
-        history(panel.history, panel.earlierHistory, now)
+        history(panel.history, panel.steps, panel.earlierHistory, now)
     }
 }
 
@@ -545,20 +545,22 @@ private fun FlowContent.outputField(need: OutputNeed?, type: String?, saved: Boo
  * The history as a timeline, the latest first: what happened last is what an operator reads first. Entries that
  * repeat (the same event, step, detail and author in a row: a saga retried again and again) are one, with how many.
  */
-private fun FlowContent.history(entries: List<SagaLogEntry>, earlier: Boolean, now: Instant) {
+private fun FlowContent.history(entries: List<SagaLogEntry>, steps: List<SagaStepProgress>?, earlier: Boolean, now: Instant) {
     section(classes = "card") {
         h2 { +"History" }
         ol(classes = "timeline") {
             for (run in repeats(entries.asReversed())) {
                 val entry = run.first()
-                li(classes = "event ${kindOf(entry.event).name.lowercase()}") {
+                // A signal consumed: accepted or refused, as its step shows, rather than one more signal received.
+                val verdict = signalVerdict(entry, steps)
+                li(classes = "event ${(verdict?.kind ?: kindOf(entry.event)).name.lowercase()}") {
                     div(classes = "when") {
                         +ago(entry.at, now)
                         span(classes = "at") { +moment(entry.at) }
                     }
                     div(classes = "what") {
                         p(classes = "title") {
-                            span(classes = "label") { +labelOf(entry.event) }
+                            span(classes = "label") { +(verdict?.label ?: labelOf(entry.event)) }
                             entry.stepName?.let { span(classes = "step") { +it } }
                             if (run.size > 1) span(classes = "repeat") { +"×${run.size}, since ${ago(run.last().at, now)}" }
                             entry.actor?.let { span(classes = "by") { +"by $it" } }
