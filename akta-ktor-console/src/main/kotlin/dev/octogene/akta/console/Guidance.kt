@@ -2,6 +2,7 @@ package dev.octogene.akta.console
 
 import dev.octogene.akta.ManualAction
 import dev.octogene.akta.SagaEvents
+import dev.octogene.akta.SagaLogEntry
 import dev.octogene.akta.SagaRecord
 import dev.octogene.akta.SagaState
 import dev.octogene.akta.SagaStepProgress
@@ -145,6 +146,27 @@ internal fun kindOf(event: String): EventKind {
         event in setOf(SagaEvents.RECORD_FAILED, SagaEvents.RESUME_FAILED, SagaEvents.HOOK_FAILED, SagaEvents.KEY_EXPIRED) -> EventKind.FAILED
         event in setOf(SagaEvents.LOCK_EXPIRED, SagaEvents.WAIT_TIMED_OUT, SagaEvents.LATE_RESULT_IGNORED, SagaEvents.NOT_CALLED) -> EventKind.WARNING
         else -> EventKind.INFO
+    }
+}
+
+/** What onSignal made of a signal: shown on the history entry that consumed it. */
+internal enum class SignalVerdict(val label: String, val kind: EventKind) {
+    ACCEPTED("Signal accepted", EventKind.OK),
+    REFUSED("Signal refused", EventKind.REFUSED),
+}
+
+/**
+ * The verdict on the signal [entry] consumed, read from where its step stands in [steps]: a signal is consumed once per
+ * step, through onSignal, which accepts it (the step done, or undone later) or refuses it (the step not applied, and
+ * the saga compensates). Null for any other entry, or when the steps cannot be read.
+ */
+internal fun signalVerdict(entry: SagaLogEntry, steps: List<SagaStepProgress>?): SignalVerdict? {
+    if (entry.event != SagaEvents.SIGNAL_RECEIVED || entry.detail?.startsWith("consumed") != true) return null
+    val step = steps?.getOrNull(entry.stepIndex)?.takeIf { it.name == entry.stepName } ?: return null
+    return when (step.progress) {
+        StepProgress.NOT_APPLIED -> SignalVerdict.REFUSED
+        StepProgress.DONE, StepProgress.UNDONE -> SignalVerdict.ACCEPTED
+        StepProgress.CURRENT, StepProgress.PENDING -> null
     }
 }
 

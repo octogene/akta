@@ -39,7 +39,7 @@ On a saga's page:
 - **The steps**: done (with what `logAs` says of the output), current, pending, undone, or never applied. You can see what an `abort` would undo before choosing it.
 - **What happened**: the stuck reason in plain words, what to check in the external system, the last error, and why the saga is failing, if it is.
 - **What to do**: only the actions the saga accepts now ([`engine.actions`](admin-api.md#reading)), each with what it will do, such as "Calls 'pay' again WITHOUT checking: only if you confirmed it was not applied". Every action asks for confirmation. An output is asked for only where the action needs one, and marked required when it is. Each action that isn't available is listed with the reason the engine gives.
-- **The history**, with who took each manual action.
+- **The history**, with who took each manual action, and whether each signal was accepted or refused, as its step shows.
 
 After an action, the saga's block is redrawn in place with its new state, and a line says what happened. If the engine refused the action, the line says why. The saga may have moved on since the page was loaded, or the output may not fit the step.
 
