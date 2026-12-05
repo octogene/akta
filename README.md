@@ -60,6 +60,7 @@ It targets Kotlin 2.x on JVM 21+, Exposed 1.x and PostgreSQL 12+. It is publishe
 | To… | Read |
 |---|---|
 | Install it and write a first saga | [Getting started](https://octogene.github.io/akta/getting-started/) |
+| See it run: a Ktor service booking trips across free public APIs, failures on demand | [The example](examples/trip-booking/) |
 | See it applied to real cases: two systems, a payment event, services with keys | [Use cases](https://octogene.github.io/akta/use-cases/) |
 | Fit it into a Ktor service with clean architecture | [The guide](https://octogene.github.io/akta/guides/clean-architecture/) |
 | Understand the step cycle, unknown outcomes, compensation, signals, recovery | [How it works](https://octogene.github.io/akta/how-it-works/) |
