@@ -191,7 +191,7 @@ class SagaMachineTest {
 
         // An idempotent step whose key was used replays it: its service answers with the first result. A new key
         // would be a new request, applied twice.
-        val keyed = stuck(saga().copy(keySince = now - 1.minutes), StuckReason.OUTPUT_UNSTORABLE, "too large")
+        val keyed = stuck(saga().copy(keySince = now - 1.minutes, stepNames = listOf("keyed", "call")), StuckReason.OUTPUT_UNSTORABLE, "too large")
         assertEquals(StepStatus.REPLAYING, idempotentFirst.retry(keyed.phase(), newKey = false, now) { false }.record.stepStatus)
         assertFailsWith<IllegalArgumentException> { idempotentFirst.retry(keyed.phase(), newKey = true, now) { false } }
     }
@@ -206,7 +206,7 @@ class SagaMachineTest {
             override val checksOnTimeout = true
             override val outputType = typeOf<String>()
         }
-        val stopped = stuck(saga().copy(nextAttemptAt = deadline), StuckReason.RESUME_FAILING, "unreadable")
+        val stopped = stuck(saga().copy(nextAttemptAt = deadline, stepNames = listOf("wait")), StuckReason.RESUME_FAILING, "unreadable")
             .copy(stuckFrom = StepStatus.WAITING).phase()
 
         val machine = machine(signalStep)

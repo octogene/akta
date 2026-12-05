@@ -108,6 +108,14 @@ internal class SagaMachine(private val config: SagaConfig, private val definitio
     /** The step [saga] is on. Throws for a type this engine does not know, or a step its definition no longer has. */
     private fun stepOf(saga: SagaPhase): SagaStep<*, *> = definition(saga.type).existingStep(saga.stepIndex)
 
+    /**
+     * Refuses a manual action on [saga] while its steps changed under it (see [changedUnder]): the action would act on
+     * the deployed step at the saga's index, which is not the saga's, and the next run would stop it again anyway.
+     */
+    private fun requireSameSteps(saga: SagaPhase) {
+        definition(saga.type).changedUnder(saga)?.let { throw IllegalArgumentException(it) }
+    }
+
     /** A type this engine does not know is taken to have both hooks: it then waits in FINISHING for an engine that does. */
     private fun hooks(type: String): Hooks = definitions(type)?.hooks ?: Hooks(completed = true, failed = true)
 
@@ -248,6 +256,7 @@ internal class SagaMachine(private val config: SagaConfig, private val definitio
         val unfinished = saga as? Unfinished
         val stuck = unfinished?.step as? StepState.Stuck
         require(unfinished != null && stuck != null) { "Saga ${saga.id} is not stuck" }
+        requireSameSteps(saga)
         require(!newKey || unfinished !is Finishing) { "Saga ${saga.id} is finishing: it has no call, nor a key to renew" }
         require(!newKey || stepOf(unfinished).idempotency != null) {
             "Step '${stepOf(unfinished).name}' of saga ${saga.id} sends no idempotency key: retry it without newKey"
@@ -294,6 +303,7 @@ internal class SagaMachine(private val config: SagaConfig, private val definitio
                 "abort(currentStepApplied = false) gives up; retry calls it again"
         }
         stepOf(saga)                                                    // its output is the step's: a step it still has
+        requireSameSteps(saga)
         return saga
     }
 
@@ -303,6 +313,7 @@ internal class SagaMachine(private val config: SagaConfig, private val definitio
 
     /** See [SagaEngine.abort], which saves the step's output in between, when it was applied. Returns [saga], unfinished. */
     fun checkAbort(saga: SagaPhase, currentStepApplied: Boolean): Unfinished {
+        requireSameSteps(saga)                                          // it undoes the steps before by index
         if (saga is Finishing) {
             // Its onCompleted cannot run: every step is done, and all are undone. currentStepApplied changes nothing.
             require(saga.failureReason == null && saga.step is StepState.Stuck) {
@@ -335,6 +346,7 @@ internal class SagaMachine(private val config: SagaConfig, private val definitio
     /** See [SagaEngine.markCompensated]. */
     fun markCompensated(saga: SagaPhase, now: Instant): Decision {
         require(saga is Compensating && saga.step is StepState.Stuck) { "Saga ${saga.id} has no stuck compensation" }
+        requireSameSteps(saga)
         return Decision(previousUndo(saga, now), listOf(Effect.MarkCompensated))
     }
 
