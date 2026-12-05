@@ -302,6 +302,31 @@ class SagaConsoleTest {
     }
 
     @Test
+    fun `the history shows whether a signal was accepted or refused, as its step does`() = console {
+        fun approved(key: String, answer: String): Uuid = runBlocking {
+            val id = InMemorySagaTransactions(repository).inTransaction { engine.create(approval, key) }
+            engine.run(id, Clock.System.now() + 10.seconds)                                 // waiting for its signal
+            engine.signal(id, "approval", answer)
+            engine.run(id, Clock.System.now() + 10.seconds)                                 // onSignal decides
+            id
+        }
+        val accepted = approved("approval-yes", "yes")
+        val refused = approved("approval-no", "no")
+        assertEquals(SagaState.COMPLETED, runBlocking { engine.find(accepted)!!.state })
+        assertEquals(SagaState.FAILED, runBlocking { engine.find(refused)!!.state })
+
+        fun timeline(text: String) = text.substringAfter("""<ol class="timeline">""").substringBefore("</ol>")
+        val yes = timeline(page("/saga/$accepted"))
+        assertTrue("Signal accepted" in yes && "Signal refused" !in yes, yes)
+        val no = timeline(page("/saga/$refused"))
+        assertTrue("Signal refused" in no && "Signal accepted" !in no, no)
+        // Shown as a refusal, as a refused call is, not as one more signal received.
+        val entry = no.substringBefore("Signal refused").substringAfterLast("<li ")
+        assertTrue("""class="event refused"""" in entry, entry)
+        assertTrue("Signal received" in no, no)                                             // its arrival, before
+    }
+
+    @Test
     fun `the history is a timeline, the latest first, in words, with repeats as one`() = console {
         val id = stuck("item-timeline")
         runBlocking {
