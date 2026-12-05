@@ -18,7 +18,7 @@ jobs:
   release:
     runs-on: ubuntu-latest
     timeout-minutes: 30
-    environment: maven-central                    # the secrets below are this environment's
+    environment: production                       # the secrets below are this environment's
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-java@v4
@@ -44,9 +44,15 @@ jobs:
             if [ -z "${!name}" ]; then echo "::error::Secret for $name not set (RELEASING.md)."; exit 1; fi
           done
       - run: ./gradlew checkKotlinAbi ktlintCheck test stressTest
-      - run: ./gradlew publishToMavenCentral --no-configuration-cache
+      - name: Upload to Maven Central
         env:
           ORG_GRADLE_PROJECT_mavenCentralUsername: ${{ secrets.MAVEN_CENTRAL_USERNAME }}
           ORG_GRADLE_PROJECT_mavenCentralPassword: ${{ secrets.MAVEN_CENTRAL_PASSWORD }}
           ORG_GRADLE_PROJECT_signingInMemoryKey: ${{ secrets.SIGNING_KEY }}
           ORG_GRADLE_PROJECT_signingInMemoryKeyPassword: ${{ secrets.SIGNING_KEY_PASSWORD }}
+          KEY_ID: ${{ secrets.SIGNING_KEY_ID }}
+        run: |
+          # A signing subkey needs its id: without it, Gradle signs with the export's primary key, which an export of
+          # the subkey alone does not hold. Set only when given: an empty id would not parse.
+          if [ -n "$KEY_ID" ]; then export ORG_GRADLE_PROJECT_signingInMemoryKeyId="$KEY_ID"; fi
+          ./gradlew publishToMavenCentral --no-configuration-cache
