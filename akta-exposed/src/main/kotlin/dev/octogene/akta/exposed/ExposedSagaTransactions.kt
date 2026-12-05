@@ -24,7 +24,7 @@ import java.sql.Connection
  * the outcome of a call already made, and the step would be made again. So [inTransaction] throws
  * [IllegalStateException] when it finds one: create the saga in your transaction, run it after the commit.
  *
- * [dispatcher] is where the blocking JDBC work runs. On Java 21+, an application that runs on virtual threads
+ * [dispatcher] is where the blocking JDBC work runs. An application that runs on virtual threads
  * can pass `Executors.newVirtualThreadPerTaskExecutor().asCoroutineDispatcher()`. Unlike [Dispatchers.IO], it
  * sets no limit on threads: under load, transactions then queue for a connection in the pool (and fail after its
  * connection timeout) instead of for a thread, so keep the engine's callers bounded, as `resumeDue` is. The engine

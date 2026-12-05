@@ -68,4 +68,4 @@ val itemSetup = saga<SetupRequest>("ITEM_SETUP") {
 | **A full history** | Every call, check, compensation and manual action is in `saga_log`, with its OpenTelemetry trace id. |
 | **Operable** | Stuck sagas carry a reason that says what to do; reads, metrics and manual actions are built in. |
 
-**Requirements:** Kotlin 2.x on JVM 17+, Exposed 1.x, PostgreSQL 12+, kotlinx.serialization.
+**Requirements:** Kotlin 2.x on JVM 21+, Exposed 1.x, PostgreSQL 12+, kotlinx.serialization.

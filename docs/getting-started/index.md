@@ -4,7 +4,7 @@ Three things to set up: the dependency, the four tables, and the engine itself. 
 
 ## The dependency
 
-The library targets **Kotlin 2.x on JVM 17+**, **Exposed 1.x** and **PostgreSQL 12+**. It is published on Maven Central:
+The library targets **Kotlin 2.x on JVM 21+**, **Exposed 1.x** and **PostgreSQL 12+**. It is published on Maven Central:
 
 ```kotlin title="build.gradle.kts"
 plugins {
