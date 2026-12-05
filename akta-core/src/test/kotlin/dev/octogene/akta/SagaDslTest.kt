@@ -14,6 +14,7 @@ import kotlin.test.assertFailsWith
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
 import kotlin.time.Clock
+import kotlin.time.Duration
 import kotlin.time.Duration.Companion.hours
 import kotlin.time.Duration.Companion.minutes
 import kotlin.time.Duration.Companion.seconds
@@ -396,15 +397,20 @@ class SagaDslTest {
         }
     }
 
-    /** A shipment the version with [steps] left stuck on notify-carrier, retried by the version with [now]. */
+    /**
+     * A shipment the version with [steps] left stuck on notify-carrier, retried there (left due, not run), then picked
+     * up by the recovery job of the version with [now].
+     */
     private fun retriedAfterDeploy(steps: List<String>, now: List<String>): SagaRecord {
         val before = shipment(*steps.toTypedArray())
         val config = SagaConfig(maxAttempts = 1)
         val id = engine(before, config = config).create(before, "shipment:5")
         runBlocking { engine(before, config = config).run(id, this@SagaDslTest.now + 10.seconds) }
         assertEquals(StepStatus.STUCK, repository.find(id)!!.stepStatus)
+        runBlocking { engine(before, config = config).retry(id, "alice", runFor = Duration.ZERO) }
         carrierUp = true
-        return runBlocking { engine(shipment(*now.toTypedArray()), config = config).retry(id, "alice") }
+        runBlocking { engine(shipment(*now.toTypedArray()), config = config).resumeDue() }
+        return repository.find(id)!!
     }
 
     /** The saga stopped on [saga], RESUME_FAILING, by a definition whose step [index] is no longer [was]. */
@@ -507,6 +513,36 @@ class SagaDslTest {
         )
 
         assertStoppedByChange(saga, 3, "track", "no step")
+    }
+
+    @Test
+    fun `no manual action is taken on a saga whose steps changed, and its page says why`() {
+        val saga = retriedAfterDeploy(
+            steps = listOf("pack", "print-label", "notify-carrier"),
+            now = listOf("pack", "create-label", "notify-carrier"),
+        )
+        assertStoppedByChange(saga, 1, "print-label", "'create-label'")
+        val after = engine(shipment("pack", "create-label", "notify-carrier"), config = SagaConfig(maxAttempts = 1))
+        val logged = repository.log.size
+
+        // Each would act on the deployed step at the saga's index, which is not the saga's: refused, nothing written.
+        val refusals = listOf(
+            assertFailsWith<IllegalArgumentException> { runBlocking { after.retry(saga.id, "alice") } },
+            assertFailsWith<IllegalArgumentException> { runBlocking { after.markDone(saga.id, "\"LBL-9\"", "alice") } },
+            assertFailsWith<IllegalArgumentException> { runBlocking { after.abort(saga.id, "alice", currentStepApplied = true, output = "\"CAR-1\"") } },
+            assertFailsWith<IllegalArgumentException> { runBlocking { after.abort(saga.id, "alice", currentStepApplied = false) } },
+        )
+        refusals.forEach { assertTrue("its steps changed under the saga" in it.message.orEmpty(), it.message) }
+        assertEquals(logged, repository.log.size)
+        assertEquals(listOf("pack", "print-label"), repository.storedResults(saga.id).map { it.stepName })
+
+        // The screen offers none of them, for the same reason; cancel only records the request.
+        val offered = after.actions(repository.find(saga.id)!!).filter { it.allowed }.map { it.action }
+        assertEquals(listOf(ManualAction.CANCEL), offered)
+
+        // The version it was created with, deployed again: the saga is resumed.
+        val resumed = runBlocking { engine(shipment("pack", "print-label", "notify-carrier"), config = SagaConfig(maxAttempts = 1)).retry(saga.id, "alice") }
+        assertEquals(SagaState.COMPLETED, resumed.state, resumed.lastError)
     }
 
     @Test

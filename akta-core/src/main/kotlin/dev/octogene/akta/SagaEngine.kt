@@ -851,24 +851,9 @@ public class SagaEngine(
         return SagaContext(saga.id, saga.identity.key, input, outputs)
     }
 
-    /**
-     * The deployed definition still starts with the steps [saga] was created with. A saga runs its current step by
-     * index, and finds the outputs before it by name: with a step inserted, removed, renamed or reordered, it could run
-     * a step again that it did already, another one in its place, or undo one it never did. Stopped instead, before any
-     * call: the saga is postponed, then stuck (RESUME_FAILING) with why, until a version that matches is deployed.
-     * Steps appended at the end pass: they are the one change safe for running sagas.
-     */
+    /** Stops [saga] before any call if its steps changed under it (see [changedUnder]): postponed, then RESUME_FAILING. */
     private fun checkSteps(saga: SagaPhase, def: AnyDefinition) {
-        val created = saga.identity.stepNames
-        val deployed = def.steps.map { it.name }
-        if (deployed.take(created.size) == created) return
-        val at = created.indices.first { created[it] != deployed.getOrNull(it) }
-        val there = deployed.getOrNull(at)?.let { "'$it'" } ?: "no step"
-        throw SagaDataException(
-            "Saga ${saga.id} was created with step $at '${created[at]}', but saga type ${saga.type} now has $there there " +
-                "(created with $created, deployed $deployed): its steps changed under the saga. Deploy the version it was " +
-                "created with; only steps appended at the end are safe for running sagas, any other change takes a new saga type",
-        )
+        def.changedUnder(saga)?.let { throw SagaDataException(it) }
     }
 
     /** Logs an event on the step that [work] ran. */

@@ -28,6 +28,23 @@ internal fun SagaDefinition<*>.existingStep(index: Int): SagaStep<*, *> =
         "Saga type $type has no step $index (it has ${steps.size}): the saga was written by a version with more steps",
     )
 
+/**
+ * Why [saga] cannot be run on this definition, or null when it can. A saga runs its steps by index, and finds the
+ * outputs of those before by name: with a step inserted, removed, renamed or reordered, it could run a step again that
+ * it did already, another one in its place, or undo one it never did. So the deployed steps must start with those it
+ * was created with: steps appended at the end are the one change safe for a running saga.
+ */
+internal fun SagaDefinition<*>.changedUnder(saga: SagaPhase): String? {
+    val created = saga.identity.stepNames
+    val deployed = steps.map { it.name }
+    if (deployed.take(created.size) == created) return null
+    val at = created.indices.first { created[it] != deployed.getOrNull(it) }
+    val there = deployed.getOrNull(at)?.let { "'$it'" } ?: "no step"
+    return "Saga ${saga.id} was created with step $at '${created[at]}', but saga type $type now has $there there " +
+        "(created with $created, deployed $deployed): its steps changed under the saga. Deploy the version it was " +
+        "created with; only steps appended at the end are safe for running sagas, any other change takes a new saga type"
+}
+
 /** [text], stored as [type], decoded; [what] names it in the [SagaDataException] thrown when it cannot be read. */
 internal fun SagaSerializer.decodeSaved(text: String, type: KType, what: () -> String): Any? =
     try {
