@@ -54,12 +54,14 @@ public class InMemorySagaRepository : SagaRepository {
 
     /**
      * As the database's UPDATE: a saga that does not exist is left alone, and what is written once at creation
-     * (type, key, input, createdAt) is kept, whatever [record] says.
+     * (type, key, input, createdAt, stepNames) is kept, whatever [record] says.
      */
     override fun save(record: SagaRecord, now: Instant) {
         record.checkConstraints()
         val stored = sagas[record.id] ?: return
-        sagas[record.id] = record.truncated().copy(type = stored.type, key = stored.key, input = stored.input, createdAt = stored.createdAt)
+        sagas[record.id] = record.truncated().copy(
+            type = stored.type, key = stored.key, input = stored.input, createdAt = stored.createdAt, stepNames = stored.stepNames,
+        )
         updatedAt[record.id] = now
     }
 
@@ -74,6 +76,8 @@ public class InMemorySagaRepository : SagaRepository {
         check((stepStatus == StepStatus.STUCK) == (stuckReason != null && stuckAt != null)) { "Saga $id violates saga_stuck_reason" }
         check((stuckReason == null) == (stuckAt == null)) { "Saga $id violates saga_stuck_at" }
         checkText(type, key, lastError, traceparent, input, cancelReason, failureReason)
+        check(stepNames.isNotEmpty()) { "Saga $id violates saga_step_names: no step names" }
+        stepNames.forEach { checkText(it) }
         // Every rule of the engine's rows, beyond the schema's: a row the engine must never write fails the test that
         // wrote it. Read back, it must be the same row.
         val phase = SagaPhase.of(this)

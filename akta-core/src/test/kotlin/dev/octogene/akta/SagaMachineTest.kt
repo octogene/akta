@@ -45,7 +45,7 @@ class SagaMachineTest {
     private fun saga(stepIndex: Int = 0, status: StepStatus = StepStatus.READY, attempts: Int = 1) = SagaRecord(
         id = Uuid.parse("01900000-0000-7000-8000-000000000001"), type = "T", key = "k", state = SagaState.RUNNING,
         stepIndex = stepIndex, stepStatus = status, attempts = attempts, nextAttemptAt = now, lockedUntil = null,
-        lastError = "earlier", traceparent = null, createdAt = now,
+        lastError = "earlier", traceparent = null, createdAt = now, stepNames = listOf("call", "keyed"),
     )
 
     /** A row in, typed as the engine reads it. */

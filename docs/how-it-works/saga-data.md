@@ -54,13 +54,10 @@ Data that cannot be read stops a saga before any call. It is postponed and retri
 
 ### Changing its steps
 
-A running saga stores the **index** of its current step, with its **name**, and finds the outputs of the steps before it by name. So:
+A running saga stores the **index** of its current step, and finds the outputs of the steps before it by name. Changing the steps under it could make it run a step it did already, run another one in its place, or undo a step it never did. So each saga keeps the **names of its steps** as they were when it was created, and runs only while the deployed definition starts with them:
 
 - **Appending steps at the end** is safe: running sagas go on to them.
-- **Inserting, removing, renaming or reordering steps** before the current one would make a saga run a step it did already, or another in its place, and undo steps it never did. The engine checks each step a saga did against the definition's step at that index, before any call, and stops the saga instead: postponed, then stuck (`RESUME_FAILING`) with `Saga … did step 1 as 'print-label', but saga type SHIPMENT has 'weigh' there: its steps changed under the saga`. Deploy back the version it ran with, then retry it.
-- **Renaming or replacing the current step** (the step a saga is on, which it has not done yet) depends on whether it was called:
-    - **Nothing sent yet** (the step is ready, its idempotency key never used): the saga runs the new step, as if it had just moved to it.
-    - **A call may have been sent** (an outcome being checked or replayed, a signal awaited, the step stuck, its key in use): the saga stops, as above, with `Saga … is on step 2 'notify-carrier', but saga type SHIPMENT has 'call-carrier' there, and a call of 'notify-carrier' may have been sent (CHECKING)`. The new step would send another idempotency key, its name being part of it, or check a service that never had the call.
+- **Any other change** (a step inserted, removed, renamed or reordered, before the saga's current step, at it or after it) stops the saga before any call: postponed, then stuck (`RESUME_FAILING`) with `Saga … was created with step 1 'print-label', but saga type SHIPMENT now has 'weigh' there (…): its steps changed under the saga`. Deploy back the version it was created with, then retry it.
 - **Changing what a step does under the same name** is not detected: the name is the step's identity. A saga on that step runs the new code.
 
 For anything but appending, declare a new saga type, as for data, and keep the old one until its last saga has finished.

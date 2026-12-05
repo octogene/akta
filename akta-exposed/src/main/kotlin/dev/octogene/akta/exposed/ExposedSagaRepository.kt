@@ -55,7 +55,7 @@ internal object SagaTable : Table("saga") {
     val businessKey = text("business_key")
     val state = text("state")
     val stepIndex = integer("step_index")
-    val stepName = text("step_name").nullable()
+    val stepNames = array<String>("step_names")
     val stepStatus = text("step_status")
     val attempts = integer("attempts")
     val checkFailures = integer("check_failures")
@@ -133,6 +133,7 @@ public class ExposedSagaRepository : SagaRepository {
             it[businessKey] = record.key
             it[createdAt] = record.createdAt.utc()
             it[input] = record.input                // written once: write() below never touches it
+            it[stepNames] = record.stepNames        // written once too
             write(it, record, now)
         }.insertedCount
         if (inserted == 0) {
@@ -229,7 +230,6 @@ public class ExposedSagaRepository : SagaRepository {
     private fun write(s: UpdateBuilder<*>, row: SagaRecord, now: Instant) {
         s[SagaTable.state] = row.state.name
         s[SagaTable.stepIndex] = row.stepIndex
-        s[SagaTable.stepName] = row.stepName
         s[SagaTable.stepStatus] = row.stepStatus.name
         s[SagaTable.attempts] = row.attempts
         s[SagaTable.checkFailures] = row.checkFailures
@@ -275,7 +275,7 @@ public class ExposedSagaRepository : SagaRepository {
         resumeFailures = this[SagaTable.resumeFailures],
         stuckFrom = this[SagaTable.stuckFrom]?.let(StepStatus::valueOf),
         callAction = this[SagaTable.callAction]?.let(CallAction::valueOf),
-        stepName = this[SagaTable.stepName],
+        stepNames = this[SagaTable.stepNames],
     )
 
     private fun ResultRow.toEntry() = SagaLogEntry(

@@ -7,7 +7,7 @@ CREATE TABLE saga (
     business_key    text        NOT NULL,                 -- e.g. the item id
     state           text        NOT NULL CHECK (state IN ('RUNNING', 'COMPENSATING', 'FINISHING', 'COMPLETED', 'FAILED')),
     step_index      int         NOT NULL CHECK (step_index >= 0),
-    step_name       text,                                 -- the step at step_index, while running or compensating
+    step_names      text[]      NOT NULL,                 -- its definition's step names at creation; written once
     step_status     text        NOT NULL CHECK (step_status IN ('READY', 'IN_PROGRESS', 'WAITING', 'CHECKING', 'REPLAYING', 'STUCK')),
     attempts        int         NOT NULL DEFAULT 0 CHECK (attempts >= 0),
     check_failures  int         NOT NULL DEFAULT 0 CHECK (check_failures >= 0),
@@ -34,7 +34,8 @@ CREATE TABLE saga (
     CONSTRAINT saga_call CHECK ((step_status = 'IN_PROGRESS') = (call_action IS NOT NULL)),
     CONSTRAINT saga_cancel CHECK ((cancel_requested_at IS NULL) = (cancel_reason IS NULL)),
     CONSTRAINT saga_stuck_reason CHECK ((step_status = 'STUCK') = (stuck_reason IS NOT NULL AND stuck_at IS NOT NULL)),
-    CONSTRAINT saga_stuck_at CHECK ((stuck_reason IS NULL) = (stuck_at IS NULL))
+    CONSTRAINT saga_stuck_at CHECK ((stuck_reason IS NULL) = (stuck_at IS NULL)),
+    CONSTRAINT saga_step_names CHECK (cardinality(step_names) > 0)
 );
 
 -- At most one unfinished saga per business key.

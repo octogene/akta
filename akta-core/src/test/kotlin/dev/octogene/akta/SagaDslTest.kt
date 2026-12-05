@@ -292,7 +292,7 @@ class SagaDslTest {
             SagaRecord(
                 id = id, type = "BOOKING", key = "item-1", state = SagaState.RUNNING, stepIndex = 0,
                 stepStatus = StepStatus.READY, attempts = 0, nextAttemptAt = now, lockedUntil = null, lastError = null,
-                traceparent = null, createdAt = now, input = """{"customerId": 42""",
+                traceparent = null, createdAt = now, input = """{"customerId": 42""", stepNames = listOf("x"),
             ),
             now,
         )
@@ -324,7 +324,7 @@ class SagaDslTest {
             SagaRecord(
                 id = id, type = "ORDER", key = "order-1", state = SagaState.RUNNING, stepIndex = 0,
                 stepStatus = StepStatus.READY, attempts = 0, nextAttemptAt = now, lockedUntil = null, lastError = null,
-                traceparent = null, createdAt = now, input = input,
+                traceparent = null, createdAt = now, input = input, stepNames = listOf("x"),
             ),
             now,
         )
@@ -407,6 +407,14 @@ class SagaDslTest {
         return runBlocking { engine(shipment(*now.toTypedArray()), config = config).retry(id, "alice") }
     }
 
+    /** The saga stopped on [saga], RESUME_FAILING, by a definition whose step [index] is no longer [was]. */
+    private fun assertStoppedByChange(saga: SagaRecord, index: Int, was: String, now: String) {
+        assertEquals(StuckReason.RESUME_FAILING, saga.stuckReason, saga.lastError)
+        val lastError = saga.lastError!!
+        assertTrue("was created with step $index '$was', but saga type SHIPMENT now has $now there" in lastError, lastError)
+        assertTrue("only steps appended at the end are safe" in lastError, lastError)
+    }
+
     @Test
     fun `a step inserted before the current one stops the saga, instead of running a step it did again`() {
         val saga = retriedAfterDeploy(
@@ -414,11 +422,8 @@ class SagaDslTest {
             now = listOf("pack", "weigh", "print-label", "notify-carrier"),
         )
 
-        assertEquals(StuckReason.RESUME_FAILING, saga.stuckReason)
+        assertStoppedByChange(saga, 1, "print-label", "'weigh'")
         assertEquals(listOf("LBL-1"), labels)                                   // no second label, no weighing
-        val lastError = saga.lastError!!
-        assertTrue("did step 1 as 'print-label', but saga type SHIPMENT has 'weigh' there" in lastError, lastError)
-        assertTrue("only steps appended at the end are safe" in lastError, lastError)
     }
 
     @Test
@@ -428,39 +433,39 @@ class SagaDslTest {
             now = listOf("pack", "create-label", "notify-carrier"),
         )
 
-        assertEquals(StuckReason.RESUME_FAILING, saga.stuckReason)
-        assertTrue("did step 1 as 'print-label', but saga type SHIPMENT has 'create-label' there" in saga.lastError!!, saga.lastError)
+        assertStoppedByChange(saga, 1, "print-label", "'create-label'")
     }
 
     @Test
-    fun `the saga row keeps the name of the step it is on, until it finishes`() {
+    fun `a saga keeps the step names of its creation, whatever step it is on`() {
         val shipment = shipment("pack", "print-label", "notify-carrier")
         val engine = engine(shipment, config = SagaConfig(maxAttempts = 1))
         val id = engine.create(shipment, "shipment:5")
-        assertEquals("pack", repository.find(id)!!.stepName)
+        val names = listOf("pack", "print-label", "notify-carrier")
+        assertEquals(names, repository.find(id)!!.stepNames)
 
         val stuck = runBlocking { engine.run(id, now + 10.seconds) }
-        assertEquals(2 to "notify-carrier", stuck.stepIndex to stuck.stepName)
+        assertEquals(2 to names, stuck.stepIndex to stuck.stepNames)
 
         carrierUp = true
         val done = runBlocking { engine.retry(id, "alice") }
         assertEquals(SagaState.COMPLETED, done.state)
-        assertNull(done.stepName)
+        assertEquals(names, done.stepNames)
     }
 
     @Test
-    fun `the current step renamed before anything was sent runs as the new step, under its name`() {
+    fun `the current step renamed stops the saga, even before anything was sent`() {
         val saga = retriedAfterDeploy(
             steps = listOf("pack", "print-label", "notify-carrier"),                  // StepNotSent: never sent
             now = listOf("pack", "print-label", "call-carrier"),
         )
 
-        assertEquals(SagaState.COMPLETED, saga.state)
-        assertEquals(listOf("pack", "print-label", "call-carrier"), repository.storedResults(saga.id).map { it.stepName })
+        assertStoppedByChange(saga, 2, "notify-carrier", "'call-carrier'")
+        assertEquals(listOf("pack", "print-label"), repository.storedResults(saga.id).map { it.stepName })   // call-carrier not called
     }
 
     @Test
-    fun `the current step renamed after a call may have been sent stops the saga, instead of calling the new step`() {
+    fun `the current step renamed after a call may have been sent stops the saga, and resumes on the version it ran with`() {
         val before = shipment("pack", "print-label", "notify-carrier")
         val config = SagaConfig(maxAttempts = 1)
         val id = engine(before, config = config).create(before, "shipment:5")
@@ -474,22 +479,38 @@ class SagaDslTest {
         assertEquals(setOf(id), runBlocking { after.resumeDue() }.failures.keys)
 
         val saga = repository.find(id)!!
-        assertEquals(StuckReason.RESUME_FAILING, saga.stuckReason)
+        assertStoppedByChange(saga, 2, "notify-carrier", "'call-carrier'")
         assertEquals(StepStatus.CHECKING, saga.stuckFrom)
-        assertEquals("notify-carrier", saga.stepName)                                // kept, for the version it ran with
         assertEquals(listOf("pack", "print-label"), repository.storedResults(id).map { it.stepName })  // call-carrier not called
-        val lastError = saga.lastError!!
-        assertTrue("is on step 2 'notify-carrier', but saga type SHIPMENT has 'call-carrier' there" in lastError, lastError)
-        assertTrue("may have been sent (CHECKING)" in lastError, lastError)
 
         // The version it ran with, deployed again: the saga resumes its check (none here: an operator decides).
         val resumed = runBlocking { engine(before, config = config).retry(id, "alice") }
         assertEquals(StuckReason.CANNOT_TELL, resumed.stuckReason, resumed.lastError)
-        assertEquals("notify-carrier", resumed.stepName)
     }
 
     @Test
-    fun `steps appended after the current one are run, the one change safe for running sagas`() {
+    fun `a step changed after the current one stops the saga too, before it gets there`() {
+        val saga = retriedAfterDeploy(
+            steps = listOf("pack", "print-label", "notify-carrier", "track"),
+            now = listOf("pack", "print-label", "notify-carrier", "insure", "track"),
+        )
+
+        assertStoppedByChange(saga, 3, "track", "'insure'")
+        assertEquals(listOf("pack", "print-label"), repository.storedResults(saga.id).map { it.stepName })
+    }
+
+    @Test
+    fun `a step removed from the end stops the saga, instead of finishing without it`() {
+        val saga = retriedAfterDeploy(
+            steps = listOf("pack", "print-label", "notify-carrier", "track"),
+            now = listOf("pack", "print-label", "notify-carrier"),
+        )
+
+        assertStoppedByChange(saga, 3, "track", "no step")
+    }
+
+    @Test
+    fun `steps appended at the end are run, the one change safe for running sagas`() {
         val saga = retriedAfterDeploy(
             steps = listOf("pack", "print-label", "notify-carrier"),
             now = listOf("pack", "print-label", "notify-carrier", "track"),
@@ -498,6 +519,7 @@ class SagaDslTest {
         assertEquals(SagaState.COMPLETED, saga.state)
         assertEquals(listOf("LBL-1"), labels)
         assertEquals(setOf("pack", "print-label", "notify-carrier", "track"), repository.storedResults(saga.id).map { it.stepName }.toSet())
+        assertEquals(listOf("pack", "print-label", "notify-carrier"), saga.stepNames)   // as created: appending is not a change
     }
 
     @Test

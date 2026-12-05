@@ -28,7 +28,7 @@ class InMemorySagaRepositoryTest {
     private fun record(lastError: String?) = SagaRecord(
         id = sagaId, type = "T", key = "item-1", state = SagaState.RUNNING, stepIndex = 0,
         stepStatus = StepStatus.READY, attempts = 0, nextAttemptAt = t0, lockedUntil = null,
-        lastError = lastError, traceparent = null, createdAt = t0,
+        lastError = lastError, traceparent = null, createdAt = t0, stepNames = listOf("stock"),
     )
 
     @Test
@@ -75,7 +75,10 @@ class InMemorySagaRepositoryTest {
     fun `save keeps what the database writes once, and leaves an unknown saga alone`() {
         repository.insert(record(lastError = null).copy(input = "{\"customerId\":\"C-1\"}"), t0)
 
-        repository.save(record(lastError = "down").copy(type = "OTHER", key = "item-2", input = "{}", createdAt = t0 + 1.seconds), t0)
+        repository.save(
+            record(lastError = "down").copy(type = "OTHER", key = "item-2", input = "{}", createdAt = t0 + 1.seconds, stepNames = listOf("other")),
+            t0,
+        )
 
         val stored = repository.find(sagaId)!!
         assertEquals("down", stored.lastError)                               // what an UPDATE writes
@@ -83,6 +86,7 @@ class InMemorySagaRepositoryTest {
         assertEquals("item-1", stored.key)
         assertEquals("{\"customerId\":\"C-1\"}", stored.input)
         assertEquals(t0, stored.createdAt)
+        assertEquals(listOf("stock"), stored.stepNames)
 
         val unknown = record(lastError = null).copy(id = Uuid.generateV7())
         repository.save(unknown, t0)                                         // UPDATE of no row

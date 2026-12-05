@@ -108,18 +108,15 @@ internal class SagaMachine(private val config: SagaConfig, private val definitio
     /** The step [saga] is on. Throws for a type this engine does not know, or a step its definition no longer has. */
     private fun stepOf(saga: SagaPhase): SagaStep<*, *> = definition(saga.type).existingStep(saga.stepIndex)
 
-    /** The name of step [index] of [type]'s definition, stored on the saga as it moves to that step; null if unknown. */
-    private fun nameOf(type: String, index: Int): String? = definitions(type)?.steps?.getOrNull(index)?.name
-
     /** A type this engine does not know is taken to have both hooks: it then waits in FINISHING for an engine that does. */
     private fun hooks(type: String): Hooks = definitions(type)?.hooks ?: Hooks(completed = true, failed = true)
 
-    /** A new saga, due at once on its first step. */
+    /** A new saga, due at once on its first step, with its definition's step names as they are now. */
     fun created(id: Uuid, type: String, key: String, input: String?, traceparent: String?, now: Instant): Running =
         Running(
-            Identity(id, type, key, input, traceparent, createdAt = now), stepIndex = 0, step = StepState.Ready(now),
-            attempts = 0, checkFailures = 0, resumeFailures = 0, key = KeyState(since = null, generation = 0),
-            cancellation = null, lastError = null, refusal = null, stepName = nameOf(type, 0),
+            Identity(id, type, key, input, traceparent, createdAt = now, stepNames = definition(type).steps.map { it.name }),
+            stepIndex = 0, step = StepState.Ready(now), attempts = 0, checkFailures = 0, resumeFailures = 0,
+            key = KeyState(since = null, generation = 0), cancellation = null, lastError = null, refusal = null,
         )
 
     /** Whether running the saga now could do anything: not finished, not stuck, and due. */
@@ -710,7 +707,6 @@ internal class SagaMachine(private val config: SagaConfig, private val definitio
             else -> Running(
                 saga.identity, index, step = StepState.Ready(now), attempts = 0, checkFailures = 0, resumeFailures = 0,
                 key = KeyState(since = null, generation = 0), cancellation = null, lastError = null, refusal = null,
-                stepName = nameOf(saga.type, index),
             )
         }
     }
@@ -751,7 +747,7 @@ internal class SagaMachine(private val config: SagaConfig, private val definitio
             else -> Compensating(
                 saga.identity, index, step = StepState.Ready(now), attempts = 0, checkFailures = 0, resumeFailures = 0,
                 key = KeyState(since = null, generation = 0), cancellation = saga.cancellation, lastError = saga.lastError,
-                failureReason = failureReason, stepName = nameOf(saga.type, index),
+                failureReason = failureReason,
             )
         }
 
