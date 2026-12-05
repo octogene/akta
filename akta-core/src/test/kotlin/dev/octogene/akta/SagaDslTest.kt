@@ -611,6 +611,31 @@ class SagaDslTest {
     }
 
     @Test
+    fun `a saga created by a version that appended a step is left to that version, and stopped after a rollback`() {
+        carrierUp = true
+        val v1 = shipment("pack", "print-label", "notify-carrier")
+        val v2 = shipment("pack", "print-label", "notify-carrier", "track")
+
+        // A rolling deploy: a pod still on v1 picks up a saga v2 created. It postpones it, calling nothing; v2 runs it.
+        val rolling = engine(v2).create(v2, "shipment:9")
+        assertEquals(setOf(rolling), runBlocking { engine(v1).resumeDue() }.failures.keys)
+        assertEquals(emptyList(), labels)
+        now += 2.minutes
+        runBlocking { engine(v2).resumeDue() }
+        assertEquals(SagaState.COMPLETED, repository.find(rolling)!!.state)
+
+        // A rollback to v1: the sagas v2 created stop (RESUME_FAILING), saying why, until v2 is deployed again. Run on,
+        // v1 would complete them without their last step.
+        val config = SagaConfig(maxAttempts = 1)
+        val stranded = engine(v2, config = config).create(v2, "shipment:10")
+        runBlocking { engine(v1, config = config).resumeDue() }
+        assertStoppedByChange(repository.find(stranded)!!, 3, "track", "no step")
+        val resumed = runBlocking { engine(v2, config = config).retry(stranded, "alice") }
+        assertEquals(SagaState.COMPLETED, resumed.state)
+        assertEquals(setOf("pack", "print-label", "notify-carrier", "track"), repository.storedResults(stranded).map { it.stepName }.toSet())
+    }
+
+    @Test
     fun `steps appended at the end are run, the one change safe for running sagas`() {
         val saga = retriedAfterDeploy(
             steps = listOf("pack", "print-label", "notify-carrier"),
