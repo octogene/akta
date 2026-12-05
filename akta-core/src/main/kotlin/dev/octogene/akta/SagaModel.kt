@@ -92,7 +92,8 @@ public enum class StuckReason {
  * The persisted state of a saga: one row. The engine reads it (an admin screen too), and a [SagaRepository]
  * builds it from its rows and saves it.
  *
- * Stability: fields are added as the engine grows (failureReason was), each with a default. Build it with
+ * Stability: fields are added as the engine grows (failureReason was), each with a default, but for one a
+ * repository must store (stepNames). Build it with
  * named arguments and read it by name: its constructor, `copy` and `componentN` change with every field
  * added, which recompiling absorbs but already compiled code does not. Until 1.0, a new field may come in
  * any version.
@@ -166,9 +167,10 @@ public data class SagaRecord(
     /**
      * The names of its definition's steps when the saga was created, in order. Never changes. The engine runs the
      * saga only while the deployed definition starts with these names: steps appended at the end are the one change
-     * safe for a running saga. Empty only on a row built by hand; the engine refuses to read one.
+     * safe for a running saga. Required, unlike the other fields: a repository that does not store it must fail to
+     * compile, not on every saga it reads (the engine refuses a row without step names).
      */
-    val stepNames: List<String> = emptyList(),
+    val stepNames: List<String>,
 )
 
 /** What a call in flight does. Stored: never rename one. */
