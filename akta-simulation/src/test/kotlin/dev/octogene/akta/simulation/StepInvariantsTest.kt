@@ -32,7 +32,7 @@ class StepInvariantsTest {
         id = id, type = "T", key = "item-1", state = state, stepIndex = index, stepStatus = status, attempts = attempts,
         nextAttemptAt = now, lockedUntil = if (status == StepStatus.IN_PROGRESS) now + attempts.seconds else null,
         lastError = null, traceparent = null, createdAt = now, callAction = call, failureReason = failureReason,
-        stuckReason = stuck, stuckAt = stuck?.let { now },
+        stuckReason = stuck, stuckAt = stuck?.let { now }, stepNames = listOf("step-0", "step-1", "step-2"),
     )
 
     private fun log(event: String, index: Int = 0, detail: String? = null) =
