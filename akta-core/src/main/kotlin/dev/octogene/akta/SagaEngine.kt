@@ -825,8 +825,8 @@ public class SagaEngine(
 
     /**
      * The saga's input and the outputs of its completed steps, decoded, or taken from [decoded] when this run already
-     * decoded the same text. Throws [SagaDataException], also when the deployed definition no longer starts with the
-     * saga's steps (see [checkSteps]).
+     * decoded the same text. Throws [SagaDataException]. Steps changed under the saga are not checked here but in
+     * [SagaMachine.move], before anything is done to it: so a finishing saga still runs its hook, which calls no step.
      */
     private fun context(saga: SagaPhase, def: AnyDefinition, decoded: DecodedData): SagaContext<Any?> {
         val inputType = def.inputType
@@ -836,7 +836,6 @@ public class SagaEngine(
             val text = saga.identity.input ?: throw SagaDataException("Saga ${saga.id} has no stored input")
             decoded.input(text, inputType) { "the input of saga ${saga.id}" }
         }
-        checkSteps(saga, def)
         val saved = repository.stepResults(saga.id)
         val stored = saved.filter { it.compensatedAt == null }.associate { it.stepName to it.output }
         val outputs = def.steps.filter { it.name in stored }.associate { step ->
@@ -849,11 +848,6 @@ public class SagaEngine(
             }
         }
         return SagaContext(saga.id, saga.identity.key, input, outputs)
-    }
-
-    /** Stops [saga] before any call if its steps changed under it (see [changedUnder]): postponed, then RESUME_FAILING. */
-    private fun checkSteps(saga: SagaPhase, def: AnyDefinition) {
-        def.changedUnder(saga)?.let { throw SagaDataException(it) }
     }
 
     /** Logs an event on the step that [work] ran. */

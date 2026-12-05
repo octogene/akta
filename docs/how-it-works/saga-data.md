@@ -57,7 +57,7 @@ Data that cannot be read stops a saga before any call. It is postponed and retri
 A running saga stores the **index** of its current step, and finds the outputs of the steps before it by name. Changing the steps under it could make it run a step it did already, run another one in its place, or undo a step it never did. So each saga keeps the **names of its steps** as they were when it was created, and runs only while the deployed definition starts with them:
 
 - **Appending steps at the end** is safe: running sagas go on to them.
-- **Any other change** (a step inserted, removed, renamed or reordered, before the saga's current step, at it or after it) stops the saga before any call: postponed, then stuck (`RESUME_FAILING`) with `Saga … was created with step 1 'print-label', but saga type SHIPMENT now has 'weigh' there (…): its steps changed under the saga`. Deploy back the version it was created with, then retry it.
+- **Any other change** (a step inserted, removed, renamed or reordered, before the saga's current step, at it or after it) stops the saga before any call: postponed, then stuck (`RESUME_FAILING`) with `Saga … was created with step 1 'print-label', but saga type SHIPMENT now has 'weigh' there (…): its steps changed under the saga`. Deploy back the version it was created with, then retry it. Meanwhile, every manual action but `cancel` is refused. A saga with only its `onCompleted` or `onFailed` left still runs it: a hook calls no step.
 - **Changing what a step does under the same name** is not detected: the name is the step's identity. A saga on that step runs the new code.
 
 For anything but appending, declare a new saga type, as for data, and keep the old one until its last saga has finished.
