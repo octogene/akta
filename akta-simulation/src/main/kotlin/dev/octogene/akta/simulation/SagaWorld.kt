@@ -45,6 +45,12 @@ interface WorldDatabase {
     /** The engine's transactions, also the requests' business ones: the items written in one roll back with it. */
     val transactions: SagaTransactions
 
+    /**
+     * Whether transactions run one at a time, each committed before the next begins: then the world sees them in
+     * commit order, and checks the invariants of each one ([StepInvariants]). True in memory on one thread.
+     */
+    val inOrder: Boolean get() = false
+
     /** The repository of one engine: each pod has its own. */
     fun repository(): SagaRepository
 
@@ -146,6 +152,34 @@ class SagaWorld(
 
     private val serializer = KotlinxJsonSagaSerializer()
 
+    /** The invariants of each committed transaction, and the engine's branches it went through: see [inOrder]. */
+    private val stepInvariants = StepInvariants(config.maxAttempts) { type, index ->
+        definitions[type]?.steps?.getOrNull(index) is EventWait
+    }
+
+    /** What the transactions open so far wrote, for [stepInvariants] once they commit. */
+    private val writes = mutableListOf<Write>()
+
+    /** The engines' and the requests' transactions: handed to [stepInvariants] as they commit, when in order. */
+    private val transactions: SagaTransactions = if (!db.inOrder) {
+        db.transactions
+    } else {
+        object : SagaTransactions {
+            override suspend fun <T> inTransaction(block: () -> T): T {
+                writes.clear()
+                val result = try {
+                    db.transactions.inTransaction(block)
+                } catch (e: Throwable) {
+                    writes.clear()        // rolled back: nothing was written
+                    throw e
+                }
+                stepInvariants.committed(writes.toList())
+                writes.clear()
+                return result
+            }
+        }
+    }
+
     // ---- The run ------------------------------------------------------------------------------------
 
     /**
@@ -196,17 +230,22 @@ class SagaWorld(
             // A violation raised in a polling loop is raised at every tick: once is enough.
             addAll(world.violations.distinct())
             addAll(Invariants(sagaCount, types, db, ::keyOf).check(sagas, log, items, reported))
+            addAll(stepInvariants.violations.distinct())
         }
         return SimulationResult(
             problems.map { it.toString() } + histories(problems), shapes(log), summary(sagas, log), dice.events,
+            branches = if (db.inOrder) stepInvariants.branches else emptyMap(),
         ) { trace(sagas, log, items) }
     }
 
     /** An engine as deployed in one pod: [known] are the saga types its version knows. */
-    private fun newEngine(clock: Clock, known: Set<String> = types.keys) = SagaEngine(
-        FlakyTransactions(db.transactions, world), db.repository(), definitions.filterKeys { it in known }.values.toList(),
-        serializer, config, clock = clock, listeners = listOf(SagaListener { reported += it }),
-    )
+    private fun newEngine(clock: Clock, known: Set<String> = types.keys): SagaEngine {
+        val repository = db.repository().let { if (db.inOrder) RecordingRepository(it, writes) else it }
+        return SagaEngine(
+            FlakyTransactions(transactions, world), repository, definitions.filterKeys { it in known }.values.toList(),
+            serializer, config, clock = clock, listeners = listOf(SagaListener { reported += it }),
+        )
+    }
 
     /** Runs [body] in a pod; when the pod crashes, starts a new one, until cancelled. */
     private suspend fun restarting(body: suspend () -> Unit) = coroutineScope {
@@ -271,7 +310,7 @@ class SagaWorld(
                     val key = "$type-$i"
                     val request = ItemRequest("PII-customer-$i", dice.millis(1_000_000))
                     val id = whilePoolExhausted {
-                        db.transactions.inTransaction {
+                        transactions.inTransaction {
                             db.insertItem(key)
                             engine.create(definitions.getValue(type), key, request)
                         }

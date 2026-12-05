@@ -53,6 +53,8 @@ class SagaSimulation(
 /** The engine's tables in an [InMemorySagaRepository], and the items in a map rolled back with them. */
 private class InMemoryDatabase : WorldDatabase {
     private val repository = InMemorySagaRepository()
+
+    override val inOrder = true
     private var items = HashMap<String, Item>()
 
     override val transactions = object : SagaTransactions {
