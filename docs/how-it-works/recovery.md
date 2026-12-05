@@ -69,3 +69,5 @@ The stress tests run every pod on a clock of its own, up to a fifth of `callLock
 ## Connections
 
 A saga holds a connection only during its short transactions. `resumeDue` may hold up to `concurrency` of them at once. Keep it well below the connection pool size, leaving room for the application's own requests.
+
+A pod that starts under load can freeze once, for the pool's connection timeout, because of a deadlock in Exposed's lazy metadata. Call `ExposedSagaTransactions.warmUp()` at startup to rule it out: see [A deadlock in Exposed's lazy metadata](../internals/exposed-lazy-metadata.md).

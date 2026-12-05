@@ -177,6 +177,7 @@ fun Route.itemRoutes(registerItem: RegisterItem) {
 
 fun Application.module() {
     val database = Database.connect(dataSource, databaseConfig = DatabaseConfig { defaultMaxAttempts = 1 })
+    ExposedSagaTransactions(database).warmUp()                  // before taking traffic: see "A deadlock in Exposed's lazy metadata"
     val items = ExposedItemRepository()
     val setup = ItemSetupSaga(StockHttpGateway(httpClient), BookingHttpGateway(httpClient), items)
     val engine = SagaEngine(

@@ -55,9 +55,11 @@ One engine per application, built once with every saga definition it runs:
 
 ```kotlin
 val database = Database.connect(dataSource, databaseConfig = DatabaseConfig { defaultMaxAttempts = 1 })
+val transactions = ExposedSagaTransactions(database)
+transactions.warmUp()      // once, before taking traffic: see the warning below
 
 val engine = SagaEngine(
-    transactions = ExposedSagaTransactions(database),
+    transactions = transactions,
     repository = ExposedSagaRepository(),
     definitions = listOf(itemSetup, itemExit),
     serializer = KotlinxJsonSagaSerializer(),
@@ -77,5 +79,8 @@ val engine = SagaEngine(
 
 !!! warning "Turn off Exposed's automatic retries"
     `defaultMaxAttempts = 1` stops Exposed from silently rerunning a failed transaction (3 attempts by default). The engine decides itself what to do after a failure, and must see it.
+
+!!! warning "Warm Exposed up before taking traffic"
+    `warmUp()` initializes the metadata Exposed reads lazily to build queries. Without it, a pod that starts under load can freeze once, for the pool's connection timeout: see [A deadlock in Exposed's lazy metadata](../internals/exposed-lazy-metadata.md).
 
 Next: [your first saga](first-saga.md).

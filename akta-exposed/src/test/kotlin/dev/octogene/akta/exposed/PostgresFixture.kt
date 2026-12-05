@@ -38,6 +38,7 @@ class PostgresFixture(private val durable: Boolean) : AutoCloseable {
         )
         database = Database.connect(dataSource, databaseConfig = DatabaseConfig { defaultMaxAttempts = 1 })
         sql { exec("CREATE EXTENSION IF NOT EXISTS pg_stat_statements") }
+        ExposedSagaTransactions(database).warmUp() // as an application does at startup: see ExposedLazyMetadataIT
         return this
     }
 
@@ -52,6 +53,20 @@ class PostgresFixture(private val durable: Boolean) : AutoCloseable {
     }
 
     fun <T> sql(block: JdbcTransaction.() -> T): T = transaction(database) { block() }
+
+    /**
+     * Another pool on the same PostgreSQL, for a new Exposed [Database]: one whose lazy metadata (identifierManager,
+     * dialect, ...) nothing has initialized yet. Close it after use.
+     */
+    fun separatePool(poolSize: Int, connectionTimeoutMillis: Long) = HikariDataSource(
+        HikariConfig().apply {
+            jdbcUrl = container.jdbcUrl
+            username = container.username
+            password = container.password
+            maximumPoolSize = poolSize
+            connectionTimeout = connectionTimeoutMillis
+        },
+    )
 
     /** Runs [query] and maps every row with [row]. */
     fun <T> query(query: String, row: (java.sql.ResultSet) -> T): List<T> = sql {

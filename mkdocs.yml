@@ -99,6 +99,7 @@ nav:
       - Guarantees and limits: how-it-works/guarantees.md
   - Internals:
       - Engine internals: internals/index.md
+      - A deadlock in Exposed's lazy metadata: internals/exposed-lazy-metadata.md
   - Operations:
       - operations/index.md
       - Stuck sagas: operations/stuck-sagas.md

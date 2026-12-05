@@ -47,4 +47,28 @@ public class ExposedSagaTransactions @JvmOverloads constructor(
             // that waits for another transaction fails with a serialization error instead of waiting.
             transaction(db = database, transactionIsolation = Connection.TRANSACTION_READ_COMMITTED) { block() }
         }
+
+    /**
+     * Initializes, once, the metadata Exposed reads lazily to build queries (`identifierManager`, `dialect`, ...). Call
+     * it at startup, after the migrations, before the application takes traffic or runs `resumeDue`. Calling it again
+     * costs one short transaction.
+     *
+     * Exposed initializes that metadata under a lock, over the current transaction's connection, which it takes only at
+     * the first statement. Under load, before it is initialized, a transaction can hold that lock while it waits for
+     * the pool, and the transactions holding every connection wait for the lock: nothing moves until the pool's
+     * connection timeout. Initialized here, with nothing else running, the lock is never contended. See "A deadlock in
+     * Exposed's lazy metadata" in the documentation.
+     */
+    public fun warmUp() {
+        transaction(db = database) {
+            connection
+            with(db) {
+                listOf(
+                    url, vendor, dialect, dialectMetadata, dialectMode, version, fullVersion, identifierManager,
+                    supportsSelectForUpdate, supportsMultipleResultSets, supportsAlterTableWithAddColumn,
+                    supportsAlterTableWithDropColumn,
+                )
+            }
+        }
+    }
 }
