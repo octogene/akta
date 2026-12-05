@@ -43,6 +43,8 @@ jobs:
       # checkKotlinAbi: the public API must match api/*.api (./gradlew updateKotlinAbi records a change made on purpose).
       # ktlintCheck: the style in .editorconfig (./gradlew ktlintFormat fixes most of it).
       - run: ./gradlew checkKotlinAbi ktlintCheck test stressTest --continue
+      # The example, built against this commit's libraries: it must keep up with their API.
+      - run: ./gradlew -p examples/trip-booking build
       - if: failure()
         uses: actions/upload-artifact@v4
         with:

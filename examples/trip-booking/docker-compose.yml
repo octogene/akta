@@ -1,0 +1,10 @@
+# PostgreSQL for the example: docker compose up -d
+services:
+  postgres:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_USER: akta
+      POSTGRES_PASSWORD: akta
+      POSTGRES_DB: trips
+    ports:
+      - "5433:5432"          # 5433, not to clash with a PostgreSQL of your own on 5432
