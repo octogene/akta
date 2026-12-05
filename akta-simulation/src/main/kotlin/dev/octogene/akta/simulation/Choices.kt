@@ -65,6 +65,8 @@ class SimulationResult(
     val summary: String,
     /** Every decision of the run but the uneventful ones, in order (see [Dice.events]). */
     val events: List<String>,
+    /** How often the run went through each of the engine's branches (see [StepInvariants.BRANCHES]); empty unless in order. */
+    val branches: Map<String, Int> = emptyMap(),
     traceOf: () -> String,
 ) {
     /** Everything that happened, saga ids replaced by keys: two runs with the same choices have the same trace. */
