@@ -327,6 +327,41 @@ class SagaConsoleTest {
     }
 
     @Test
+    fun `a finished saga shows no step status, and a cancelled one says so, in neutral`() = console {
+        fun pills(id: Uuid): String = runBlocking { page("/saga/$id") }.substringAfter("""<span class="pills">""").substringBefore("</span></span>")
+        fun approval(key: String, then: suspend (Uuid) -> Unit): Uuid = runBlocking {
+            val id = InMemorySagaTransactions(repository).inTransaction { engine.create(approval, key) }
+            engine.run(id, Clock.System.now() + 10.seconds)                                 // waiting for its signal
+            then(id)
+            id
+        }
+        down = false
+        val completed = runBlocking {
+            val id = InMemorySagaTransactions(repository).inTransaction { engine.create(stock, "item-done") }
+            engine.run(id, Clock.System.now() + 10.seconds)
+            id
+        }
+        val cancelled = approval("approval-cancelled") { engine.cancel(it, "customer left", "customer") }
+        val refused = approval("approval-refused") {
+            engine.signal(it, "approval", "no")
+            engine.run(it, Clock.System.now() + 10.seconds)
+        }
+        down = true
+        val stuck = stuck("item-stuck")
+
+        // Finished: the state alone, no READY that would read as about to run again.
+        assertTrue("Completed" in pills(completed) && "Ready" !in pills(completed), pills(completed))
+        // Cancelled: FAILED as stored (its title), but said "Cancelled", not a red "Failed".
+        val cancel = pills(cancelled)
+        assertTrue("""class="pill neutral" title="FAILED">Cancelled""" in cancel && "Failed" !in cancel, cancel)
+        assertTrue("Ready" !in cancel, cancel)
+        // Failed by a refusal: still a red "Failed".
+        assertTrue("""class="pill bad" title="FAILED">Failed""" in pills(refused), pills(refused))
+        // Unfinished: the step's status stays, here stuck.
+        assertTrue("""title="STUCK">Stuck""" in pills(stuck), pills(stuck))
+    }
+
+    @Test
     fun `the history is a timeline, the latest first, in words, with repeats as one`() = console {
         val id = stuck("item-timeline")
         runBlocking {
