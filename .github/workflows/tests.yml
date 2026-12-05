@@ -36,7 +36,7 @@ jobs:
       - uses: actions/setup-java@v4
         with:
           distribution: temurin
-          java-version: "17"                      # the modules' jvmToolchain
+          java-version: "21"                      # the modules' jvmToolchain
       # Caches Gradle and its dependencies, and checks the wrapper jar against Gradle's published checksums.
       - uses: gradle/actions/setup-gradle@v4
       # --continue: a failure in one module still runs the others' tests.
